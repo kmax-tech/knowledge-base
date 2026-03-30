@@ -34,7 +34,7 @@
     "noUncheckedSideEffectImports": true,
 
     // === Optional: Path aliases (for cleaner imports) ===
-    "ignoreDeprecations": "6.0",
+    "ignoreDeprecations": "5.0",
     "baseUrl": ".",
     "paths": {
       "@core/*": ["src/core/*"],

@@ -8,17 +8,16 @@ import { generateUniqueId } from "./markdown-utils.js"; // ✅ from your core
 
 /**
  * Create a new Markdown file and register it fully in the DB.
+ * If `stdout` is true, prints content to stdout instead of writing a file.
  */
 export async function createMarkdownFile(
   db: Database,
   dir: string,
   title: string,
   titleShort?: string,
-  tags?: string[] // optional tags
-): Promise<string> {
-  // ensure the directory exists
-  await fs.mkdir(dir, { recursive: true });
-
+  tags?: string[],
+  options?: { stdout?: boolean }
+): Promise<{ id: string; filePath: string; content: string }> {
   // generate a unique short ID and timestamp
   const mdId = await generateUniqueId(db);
   const createdAt = new Date().toISOString();
@@ -42,13 +41,18 @@ export async function createMarkdownFile(
     tags: tags || [],
   };
 
-  const yamlHeader = `---\n${yaml.dump(header)}---\n\n`;
+  const content = `---\n${yaml.dump(header)}---\n\n`;
 
-  // write the Markdown file
-  await fs.writeFile(filePath, yamlHeader, "utf8");
+  if (options?.stdout) {
+    process.stdout.write(content);
+  } else {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(filePath, content, "utf8");
+    console.log(`📝 Created new Markdown file: ${filePath}`);
+  }
 
   // store metadata in DB
-  const relPath = path.relative(process.cwd(), filePath);
+  const relPath = options?.stdout ? null : path.relative(process.cwd(), filePath);
   await db.run(
     `INSERT OR REPLACE INTO markdown_files (id, path, title, title_short)
      VALUES (?, ?, ?, ?)`,
@@ -58,23 +62,54 @@ export async function createMarkdownFile(
     header.title_short
   );
 
-  console.log(`📝 Created new Markdown file: ${filePath}`);
-  return filePath;
+  return { id: mdId, filePath, content };
+}
+
+/**
+ * Reserve a unique ID and return the base header fields.
+ * Registers only the ID in the DB (path=NULL, filled later by sync).
+ * No file is created — the caller is responsible for writing.
+ */
+export async function reserveId(
+  db: Database,
+  title: string,
+  titleShort?: string,
+  tags?: string[]
+): Promise<{ id: string; header: Record<string, unknown> }> {
+  const id = await generateUniqueId(db);
+  const createdAt = new Date().toISOString();
+
+  const header: Record<string, unknown> = {
+    title,
+    title_short: titleShort || title,
+    id,
+    created_at: createdAt,
+    tags: tags || [],
+  };
+
+  await db.run(
+    `INSERT OR IGNORE INTO markdown_files (id, path, title, title_short)
+     VALUES (?, NULL, ?, ?)`,
+    id,
+    title,
+    titleShort || title
+  );
+
+  return { id, header };
 }
 
 /**
  * Create a Markdown file and register only the ID in the DB.
+ * If `stdout` is true, prints content to stdout instead of writing a file.
  */
 export async function createMarkdownFileRegisterIdOnly(
   db: Database,
   dir: string,
   title: string,
   titleShort?: string,
-  tags?: string[]
+  tags?: string[],
+  options?: { stdout?: boolean }
 ): Promise<{ id: string; filePath: string; content: string }> {
-  // ensure the directory exists
-  await fs.mkdir(dir, { recursive: true });
-
   // create new short ID and timestamp
   const id = nanoid(8);
   const createdAt = new Date().toISOString();
@@ -102,8 +137,16 @@ export async function createMarkdownFileRegisterIdOnly(
   const body = `# ${title}\n\n`;
   const content = yamlHeader + body;
 
-  // write the file
-  await fs.writeFile(filePath, content, "utf8");
+  if (options?.stdout) {
+    // print to stdout instead of writing a file
+    process.stdout.write(content);
+  } else {
+    // ensure the directory exists and write the file
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(filePath, content, "utf8");
+    console.log(`📝 Created note "${title}"`);
+    console.log(`📦 Registered ID '${id}' in DB (path pending)`);
+  }
 
   // register only ID + metadata (path can be updated later)
   await db.run(
@@ -113,9 +156,6 @@ export async function createMarkdownFileRegisterIdOnly(
     header.title,
     header.title_short
   );
-
-  console.log(`📝 Created note "${title}"`);
-  console.log(`📦 Registered ID '${id}' in DB (path pending)`);
 
   return { id, filePath, content };
 }

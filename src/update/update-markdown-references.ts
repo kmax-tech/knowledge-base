@@ -1,15 +1,170 @@
 // src/update/update-markdown.ts
 import fs from "fs/promises";
 import path from "path";
+import yaml from "js-yaml";
+import type { Root, RootContent } from "mdast";
 
 import { findRefs, updateRefs } from "../core/reference-utils.js";
 import { getInfoForRefs } from "../core/reference-db.js";
+import { getDbConnection } from "../core/db.js";
 
 import {
   generateAstTree,
   stringifyAstTree,
   walkMarkdownFiles
 } from "../core/markdown-utils.js";
+
+const REFERENCES_HEADING = "References";
+
+/**
+ * Remove an existing "## References" section (and everything after it)
+ * so we can regenerate it cleanly each time.
+ */
+function removeReferencesSection(tree: Root): void {
+  const idx = tree.children.findIndex(
+    (node) =>
+      node.type === "heading" &&
+      node.depth === 2 &&
+      node.children.length === 1 &&
+      node.children[0]?.type === "text" &&
+      (node.children[0] as { value: string }).value === REFERENCES_HEADING
+  );
+  if (idx !== -1) {
+    tree.children.splice(idx);
+  }
+}
+
+/**
+ * Build a visible "## References" section with outgoing and incoming links.
+ */
+async function buildReferencesSection(
+  filePath: string,
+  dbPath: string,
+  tree: Root
+): Promise<RootContent[]> {
+  const db = await getDbConnection(dbPath);
+
+  // Extract this file's ID from its own frontmatter in the AST
+  const yamlNode = tree.children.find((n) => n.type === "yaml") as
+    | { type: "yaml"; value: string }
+    | undefined;
+  if (!yamlNode) return [];
+
+  const frontmatter = yaml.load(yamlNode.value) as Record<string, unknown>;
+  const fileId = typeof frontmatter?.id === "string" ? frontmatter.id.toLowerCase() : null;
+  if (!fileId) return [];
+
+  // Verify this ID exists in DB
+  const row = await db.get<{ id: string }>(
+    "SELECT id FROM markdown_files WHERE id = ?",
+    fileId
+  );
+  if (!row) return [];
+
+  const currentFileDir = path.dirname(filePath);
+
+  // Outgoing: files this note references
+  const outgoing = await db.all<{ target_id: string }[]>(
+    "SELECT target_id FROM file_links WHERE source_id = ?",
+    fileId
+  );
+
+  // Incoming: files that reference this note
+  const incoming = await db.all<{ source_id: string }[]>(
+    "SELECT source_id FROM file_links WHERE target_id = ?",
+    fileId
+  );
+
+  // Look up metadata for all linked IDs
+  const allIds = [
+    ...outgoing.map((r) => r.target_id),
+    ...incoming.map((r) => r.source_id),
+  ];
+  if (allIds.length === 0) return [];
+
+  const infoMap = await getInfoForRefs(dbPath, allIds, currentFileDir);
+
+  const nodes: RootContent[] = [];
+
+  // --- Heading ---
+  nodes.push({
+    type: "heading",
+    depth: 2,
+    children: [{ type: "text", value: REFERENCES_HEADING }],
+  });
+
+  // --- Outgoing links ---
+  if (outgoing.length > 0) {
+    nodes.push({
+      type: "heading",
+      depth: 3,
+      children: [{ type: "text", value: "Links to" }],
+    });
+    nodes.push({
+      type: "list",
+      ordered: false,
+      spread: false,
+      children: outgoing.map((r) => {
+        const info = infoMap[r.target_id];
+        const title = info?.title_short ?? r.target_id;
+        const url = info?.url ?? "";
+        return {
+          type: "listItem" as const,
+          spread: false,
+          children: [
+            {
+              type: "paragraph" as const,
+              children: [
+                {
+                  type: "link" as const,
+                  url,
+                  children: [{ type: "text" as const, value: title }],
+                },
+              ],
+            },
+          ],
+        };
+      }),
+    });
+  }
+
+  // --- Incoming links ---
+  if (incoming.length > 0) {
+    nodes.push({
+      type: "heading",
+      depth: 3,
+      children: [{ type: "text", value: "Referenced by" }],
+    });
+    nodes.push({
+      type: "list",
+      ordered: false,
+      spread: false,
+      children: incoming.map((r) => {
+        const info = infoMap[r.source_id];
+        const title = info?.title_short ?? r.source_id;
+        const url = info?.url ?? "";
+        return {
+          type: "listItem" as const,
+          spread: false,
+          children: [
+            {
+              type: "paragraph" as const,
+              children: [
+                {
+                  type: "link" as const,
+                  url,
+                  children: [{ type: "text" as const, value: title }],
+                },
+              ],
+            },
+          ],
+        };
+      }),
+    });
+  }
+
+  return nodes;
+}
 
 /**
  * Updates internal reference-style links in a single Markdown file.
@@ -20,7 +175,8 @@ import {
  *  3. Extract reference usages (`findRefs`)
  *  4. Bulk-fetch info from database
  *  5. Update AST (`updateRefs`)
- *  6. Write final markdown back to disk
+ *  6. Append visible References section
+ *  7. Write final markdown back to disk
  */
 export async function updateMarkdownFile(
   filePath: string,
@@ -35,7 +191,10 @@ export async function updateMarkdownFile(
   // --- 2. Parse into AST ---
   const tree = await generateAstTree(markdownText);
 
-  // --- 3. Extract reference usages from AST ---
+  // --- 3. Remove existing References section (idempotent) ---
+  removeReferencesSection(tree);
+
+  // --- 4. Extract reference usages from AST ---
   const { usages } = findRefs(tree);
   const refIds = [...new Set(usages.map((u) => u.ref))];
 
@@ -44,7 +203,7 @@ export async function updateMarkdownFile(
     return;
   }
 
-  // --- 4. Resolve all ref info in one DB query ---
+  // --- 5. Resolve all ref info in one DB query ---
   const currentFileDir = path.dirname(filePath);
   const infoMap = await getInfoForRefs(dbPath, refIds, currentFileDir);
 
@@ -53,13 +212,19 @@ export async function updateMarkdownFile(
     return;
   }
 
-  // --- 5. Apply AST transformations ---
+  // --- 6. Apply AST transformations ---
   await updateRefs(tree, async () => infoMap);
 
-  // --- 6. Convert AST → markdown ---
+  // --- 7. Append visible References section ---
+  const refSection = await buildReferencesSection(filePath, dbPath, tree);
+  if (refSection.length > 0) {
+    tree.children.push(...refSection);
+  }
+
+  // --- 8. Convert AST → markdown ---
   const updatedMarkdown = await stringifyAstTree(tree);
 
-  // --- 7. Write back to file (or debug file) ---
+  // --- 9. Write back to file (or debug file) ---
   const outputPath = debug
     ? filePath.replace(/\.md$/, "-debug.md")
     : filePath;

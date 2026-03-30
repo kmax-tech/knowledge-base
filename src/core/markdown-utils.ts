@@ -22,7 +22,7 @@ export interface MarkdownHeader {
   title?: string;
   title_short?: string;
   tags?: string[];
-  [key: string]: any;
+  [key: string]: string | string[] | undefined;
 }
 
 /**
@@ -64,7 +64,8 @@ export async function ensureYamlId(
 
   try {
     header = (yaml.load(yamlMatch[1]!) as MarkdownHeader) || {};
-  } catch {
+  } catch (err) {
+    console.warn(`⚠ Corrupt YAML in ${filePath}: ${err instanceof Error ? err.message : err}`);
     return null;
   }
 

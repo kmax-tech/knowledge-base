@@ -19,28 +19,37 @@ export async function scanAndStoreMarkdownIds(
   db: Database,
   ignorePatterns: string[] = []
 ): Promise<void> {
-  console.log("📘 Pass 1 — Collecting IDs...");
-  const allIds = await indexAllMarkdownFiles(rootDir, db, ignorePatterns);
+  await db.exec("BEGIN TRANSACTION");
 
-  console.log("📗 Pass 2 — Resolving references...");
-  const { missingRefs } = await indexMarkdownReferences(
-    rootDir,
-    db,
-    allIds,
-    ignorePatterns
-  );
+  try {
+    console.log("Pass 1 -- Collecting IDs...");
+    const allIds = await indexAllMarkdownFiles(rootDir, db, ignorePatterns);
 
-  if (missingRefs.length > 0) {
-    console.log("\n⚠ Missing References:");
-    for (const { file, ref } of missingRefs) {
-      console.log(`  - ${file}: “[${ref}]” has no matching markdown ID`);
+    console.log("Pass 2 -- Resolving references...");
+    const { missingRefs } = await indexMarkdownReferences(
+      rootDir,
+      db,
+      allIds,
+      ignorePatterns
+    );
+
+    await db.exec("COMMIT");
+
+    if (missingRefs.length > 0) {
+      console.log("\nMissing References:");
+      for (const { file, ref } of missingRefs) {
+        console.log(`  - ${file}: "[${ref}]" has no matching markdown ID`);
+      }
+      console.log(`Total missing: ${missingRefs.length}\n`);
+    } else {
+      console.log("No missing references.");
     }
-    console.log(`⚠ Total missing: ${missingRefs.length}\n`);
-  } else {
-    console.log("✅ No missing references.");
-  }
 
-  console.log("✨ Indexing complete.");
+    console.log("Indexing complete.");
+  } catch (err) {
+    await db.exec("ROLLBACK");
+    throw err;
+  }
 }
 
 /**
@@ -56,7 +65,7 @@ export async function indexAllMarkdownFiles(
   db: Database,
   ignorePatterns: string[] = []
 ): Promise<Map<string, string>> {
-  const fileIds = new Map<string, string>(); // lowercase id → relativePath
+  const fileIds = new Map<string, string>();
 
   for await (const fullPath of walkMarkdownFiles(rootDir, { ignorePatterns })) {
     const relPath = path.relative(rootDir, fullPath);
@@ -70,7 +79,6 @@ export async function indexAllMarkdownFiles(
     // Normalize ID to lowercase always
     const normId = id.toLowerCase();
 
-    // id → relativePath
     fileIds.set(normId, relPath);
 
     await db.run(
@@ -97,10 +105,9 @@ export async function indexAllMarkdownFiles(
 export async function indexMarkdownReferences(
   rootDir: string,
   db: Database,
-  fileIds: Map<string, string>, // lowercase id → path
+  fileIds: Map<string, string>,
   ignorePatterns: string[] = []
 ): Promise<{ missingRefs: Array<{ file: string; ref: string }> }> {
-  // lowercase lookup: id → id
   const idLookup = new Map<string, string>();
   for (const id of fileIds.keys()) {
     idLookup.set(id.toLowerCase(), id);
@@ -124,16 +131,14 @@ export async function indexMarkdownReferences(
     );
     if (!row) continue;
 
-    const sourceId = row.id.toLowerCase(); // ensure normalized
+    const sourceId = row.id.toLowerCase();
 
     for (const usage of usages) {
-      const refId = usage.ref.trim().toLowerCase(); // normalize always
+      const refId = usage.ref.trim().toLowerCase();
 
-      // resolve reference → real lowercase ID
       const targetRealId = idLookup.get(refId);
 
       if (targetRealId) {
-        // Valid reference — store using lowercase ids
         await db.run(
           `INSERT OR IGNORE INTO file_links (source_id, target_id)
            VALUES (?, ?)`,
@@ -141,10 +146,9 @@ export async function indexMarkdownReferences(
           targetRealId
         );
       } else {
-        // No matching ID → missing reference
         missingRefs.push({
           file: relPath,
-          ref: usage.ref, // original casing for user display
+          ref: usage.ref,
         });
       }
     }

@@ -6,6 +6,8 @@ import type {
   LinkReference,
   Text,
   PhrasingContent,
+  Parents,
+  RootContent,
 } from "mdast";
 import { visit, SKIP } from "unist-util-visit";
 import type {
@@ -106,13 +108,13 @@ export function updateReferenceUsages(tree: Root, infoMap: RefInfoMap) {
   //
   // B) Convert shorthand "[id]" inside text nodes
   //
-  visit(tree, "text", (node: Text, index, parent: any) => {
+  visit(tree, "text", (node: Text, index, parent: Parents | undefined) => {
     if (!parent || typeof index !== "number") return;
 
     const raw = node.value;
     const regex = /\[([A-Za-z0-9_-]+)\]/g;
 
-    const pieces: any[] = [];
+    const pieces: RootContent[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
 

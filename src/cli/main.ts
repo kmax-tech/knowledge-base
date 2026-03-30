@@ -2,6 +2,7 @@
 import { createCommand, createIdOnlyCommand } from "./commands/creater.js";
 import { updateLinksCommand } from "./commands/linker.js";
 import { main as syncCommand } from "./commands/indexer.js";
+import { serverCommand } from "./commands/server.js";
 import { loadConfig } from "../core/config.js";
 import { getDbConnection, closeDb, initDb } from "../core/db.js";
 
@@ -22,14 +23,16 @@ async function main() {
        * Creates a markdown file and registers both ID + path in DB.
        */
       case "create": {
-        const [title, titleShort, dir] = args;
+        const stdout = args.includes("--stdout");
+        const positional = args.filter((a) => !a.startsWith("--"));
+        const [title, titleShort, dir] = positional;
         if (!title) {
           console.error(
-            "❌ Usage: tsx src/cli/index.ts create <title> [titleShort] [dir]"
+            "❌ Usage: tsx src/cli/index.ts create <title> [titleShort] [dir] [--stdout]"
           );
           process.exit(1);
         }
-        await createCommand(title, titleShort, dir);
+        await createCommand(title, titleShort, dir, { stdout });
         break;
       }
 
@@ -38,14 +41,16 @@ async function main() {
        * Creates a markdown file and registers only the ID (path filled later by sync).
        */
       case "create-id": {
-        const [title, titleShort, dir] = args;
+        const stdout = args.includes("--stdout");
+        const positional = args.filter((a) => !a.startsWith("--"));
+        const [title, titleShort, dir] = positional;
         if (!title) {
           console.error(
-            "❌ Usage: tsx src/cli/index.ts create-id <title> [titleShort] [dir]"
+            "❌ Usage: tsx src/cli/index.ts create-id <title> [titleShort] [dir] [--stdout]"
           );
           process.exit(1);
         }
-        await createIdOnlyCommand(title, titleShort, dir);
+        await createIdOnlyCommand(title, titleShort, dir, { stdout });
         break;
       }
 
@@ -82,6 +87,16 @@ async function main() {
       }
 
       /**
+       * === Server Command ===
+       * Starts a Unix socket server for fast programmatic access.
+       */
+      case "server": {
+        const socketPath = args[0];
+        await serverCommand(socketPath);
+        break;
+      }
+
+      /**
        * === Default: Help Message ===
        */
       default: {
@@ -96,15 +111,19 @@ Commands:
   create-id <title> [short]    Create markdown file + register only ID (path later)
   sync                         Scan and sync markdown files with the database
   update-links <file-or-dir>   Update internal [id] links in Markdown files
+  server [socket-path]         Start Unix socket server (default: /tmp/remark-refs.sock)
 
 Options:
+  --stdout                     Print generated markdown to stdout instead of writing a file
   --debug                      Write results to <file>-debug.md instead of overwriting
 
 Examples:
   tsx src/cli/index.ts create "My New Note"
+  tsx src/cli/index.ts create "My New Note" --stdout
   tsx src/cli/index.ts create-id "Quick Draft"
   tsx src/cli/index.ts sync
   tsx src/cli/index.ts update-links ./notes/example.md --debug
+  tsx src/cli/index.ts server /tmp/remark-refs.sock
 `);
         process.exit(0);
       }

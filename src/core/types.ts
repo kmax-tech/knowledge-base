@@ -1,6 +1,7 @@
 
 import type {
   Definition,
+  Node,
 } from "mdast";
 // Shared types for update-link functionality
 
@@ -31,7 +32,7 @@ export type RefInfoMap = Record<string, RefInfo>;
 export interface RefUsage {
   ref: string;
   title: string | null;
-  node: any; // or a stricter type if you want
+  node: Node;
 }
 
 export interface RefDefinition {

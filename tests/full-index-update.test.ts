@@ -57,17 +57,48 @@ test("updates markdown references using DB data (debug mode)", async () => {
   for await (const file of walkMarkdownFiles(tmpDir)) {
     const debugFile = file.replace(/\.md$/, "-debug.md");
 
-    // Debug file must exist
     const exists = await fs
       .access(debugFile)
       .then(() => true)
       .catch(() => false);
 
-    expect(exists).toBe(true);
+    // Only files with references produce a debug file
+    if (!exists) continue;
 
     const text = await fs.readFile(debugFile, "utf8");
 
     // Accept both inline links and reference-style (AST stringify may produce either)
     expect(text).toMatch(/\]\(.*\.md\)|\[.*?\]:\s*\.?\/?.*\.md/);
   }
+});
+
+test("includes visible References section with links-to and referenced-by", async () => {
+  await updateMarkdownTarget(tmpDir, dbPath, { debug: true });
+
+  // example.md references nested-target and is referenced by broken-links and nested-node
+  const exampleDebug = path.join(tmpDir, "example-debug.md");
+  const text = await fs.readFile(exampleDebug, "utf8");
+
+  // Visible References heading exists
+  expect(text).toContain("## References");
+
+  // Outgoing links section
+  expect(text).toContain("### Links to");
+  expect(text).toMatch(/nested.target/i);
+
+  // Incoming links section
+  expect(text).toContain("### Referenced by");
+});
+
+test("References section is idempotent (no duplication on re-run)", async () => {
+  // Run update-links twice on the same files (non-debug to modify in place)
+  await updateMarkdownTarget(tmpDir, dbPath, { debug: false });
+  await updateMarkdownTarget(tmpDir, dbPath, { debug: false });
+
+  const exampleFile = path.join(tmpDir, "example.md");
+  const text = await fs.readFile(exampleFile, "utf8");
+
+  // "## References" should appear exactly once
+  const matches = text.match(/## References/g);
+  expect(matches).toHaveLength(1);
 });

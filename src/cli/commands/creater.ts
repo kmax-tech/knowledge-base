@@ -10,19 +10,23 @@ import {
 /**
  * === Full creation ===
  * Creates a markdown file and registers both ID + path in DB.
+ * If `stdout` is true, prints content to stdout instead of writing a file.
  */
 export async function createCommand(
   title: string,
   titleShort?: string,
-  dir?: string
+  dir?: string,
+  options?: { stdout?: boolean }
 ) {
   const config = await loadConfig();
   const db: Database = await getDbConnection(config.dbPath);
 
   const outDir = dir || path.join(config.rootDir, "notes");
-  const filePath = await createMarkdownFile(db, outDir, title, titleShort);
+  const { filePath } = await createMarkdownFile(db, outDir, title, titleShort, undefined, options);
 
-  console.log(`✅ Created: ${filePath}`);
+  if (!options?.stdout) {
+    console.log(`✅ Created: ${filePath}`);
+  }
   await closeDb();
 }
 
@@ -30,11 +34,13 @@ export async function createCommand(
  * === ID-only creation ===
  * Creates the markdown file but only registers its ID in the DB (no path yet).
  * Useful for manual workflows or pre-registration.
+ * If `stdout` is true, prints content to stdout instead of writing a file.
  */
 export async function createIdOnlyCommand(
   title: string,
   titleShort?: string,
-  dir?: string
+  dir?: string,
+  options?: { stdout?: boolean }
 ) {
   const config = await loadConfig();
   const db: Database = await getDbConnection(config.dbPath);
@@ -44,13 +50,17 @@ export async function createIdOnlyCommand(
     db,
     outDir,
     title,
-    titleShort
+    titleShort,
+    undefined,
+    options
   );
 
-  console.log(`\n✅ Created: ${filePath}`);
-  console.log(`🆔 Registered ID: ${id} (path pending sync)`);
-  console.log("\n📋 Markdown content:\n");
-  console.log(content);
+  if (!options?.stdout) {
+    console.log(`\n✅ Created: ${filePath}`);
+    console.log(`🆔 Registered ID: ${id} (path pending sync)`);
+    console.log("\n📋 Markdown content:\n");
+    console.log(content);
+  }
 
   await closeDb();
 }

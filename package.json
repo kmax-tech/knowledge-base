@@ -9,7 +9,8 @@
     "create": "tsx src/cli/main.ts create",
     "create-id": "tsx src/cli/main.ts create-id",
     "sync": "tsx src/cli/main.ts sync",
-    "update-links": "tsx src/cli/main.ts update-links"
+    "update-links": "tsx src/cli/main.ts update-links",
+    "server": "tsx src/cli/main.ts server"
   },
   "keywords": [],
   "author": "",
