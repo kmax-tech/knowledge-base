@@ -1,0 +1,159 @@
+import fs from "fs/promises";
+import path from "path";
+import yaml from "js-yaml";
+import minimatch from "minimatch";
+import { nanoid } from "nanoid";
+import type { Database } from "sqlite";
+import { remark } from "remark";
+import { visit } from "unist-util-visit";
+import type { Root, Definition } from "mdast";
+import { unified } from "unified";
+import remarkStringify from "remark-stringify";
+import remarkParse from "remark-parse";
+
+import remarkFrontmatter from "remark-frontmatter";
+
+
+/**
+ * === Interfaces ===
+ */
+export interface MarkdownHeader {
+  id?: string;
+  title?: string;
+  title_short?: string;
+  tags?: string[];
+  [key: string]: any;
+}
+
+/**
+ * === Check if an ID already exists in DB ===
+ */
+export async function idExists(db: Database, id: string): Promise<boolean> {
+  const row = await db.get<{ id: string }>(
+    "SELECT id FROM markdown_files WHERE id = ?",
+    id
+  );
+  return Boolean(row);
+}
+
+/**
+ * === Generate a unique short ID ===
+ */
+export async function generateUniqueId(db: Database): Promise<string> {
+  let id: string;
+  do {
+    id = nanoid(8);
+  } while (await idExists(db, id));
+  return id;
+}
+
+/**
+ * === Ensure YAML header and unique ID ===
+ */
+export async function ensureYamlId(
+  filePath: string,
+  db: Database
+): Promise<{ id: string; header: MarkdownHeader } | null> {
+  const text = await fs.readFile(filePath, "utf8");
+  const yamlMatch = text.match(/^---\n([\s\S]*?)\n---\n?/);
+
+  if (!yamlMatch) return null;
+
+  let header: MarkdownHeader = {};
+  const content = text.slice(yamlMatch[0].length);
+
+  try {
+    header = (yaml.load(yamlMatch[1]!) as MarkdownHeader) || {};
+  } catch {
+    return null;
+  }
+
+  let mdId = header.id;
+  if (!mdId || (await idExists(db, mdId))) {
+    mdId = await generateUniqueId(db);
+    header.id = mdId;
+
+    const newHeader = `---\n${yaml.dump(header)}---\n\n`;
+    const newText = newHeader + content.trimStart() + "\n";
+    await fs.writeFile(filePath, newText, "utf8");
+  }
+
+  return { id: mdId, header };
+}
+
+/**
+ * Walks a directory recursively, yielding Markdown (.md) file paths.
+ * Supports optional ignore patterns (minimatch style).
+ */
+export async function* walkMarkdownFiles(
+  dir: string,
+  {
+    rootDir = dir,
+    ignorePatterns = [],
+  }: { rootDir?: string; ignorePatterns?: string[] } = {}
+): AsyncGenerator<string> {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    const relPath = path.relative(rootDir, fullPath);
+
+    // Skip ignored paths
+    if (ignorePatterns.some((p) => minimatch(relPath, p, { dot: true })))
+      continue;
+
+    if (entry.isDirectory()) {
+      yield* walkMarkdownFiles(fullPath, { rootDir, ignorePatterns });
+    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      yield fullPath;
+    }
+  }
+}
+
+/**
+ * Converts an MDAST tree back to Markdown text.
+ */
+export async function stringifyAstTree(tree: Root): Promise<string> {
+  const processor = unified()
+    .use(remarkFrontmatter, ["yaml"])   // 🔥 Preserve YAML
+    .use(remarkStringify, {
+      bullet: "-",
+      fences: true,
+      listItemIndent: "one",
+    });
+
+  return processor.stringify(tree).toString();
+}
+
+/**
+ * Parses Markdown text into an MDAST (Markdown Abstract Syntax Tree).
+ */
+export async function generateAstTree(markdownText: string): Promise<Root> {
+  const processor = unified()
+    .use(remarkParse)
+    .use(remarkFrontmatter, ["yaml"]); // 🔥 Parse YAML frontmatter properly
+
+  const tree = processor.parse(markdownText);
+  return tree as Root;
+}
+
+/**
+ * Extracts and parses existing link definitions (e.g. `[id]: ./path "Title"`)
+ * from the bottom of a Markdown file into a map of identifiers → { url, title }.
+ */
+export async function getExistingDefsFromAstTree(
+  tree: Root
+): Promise<Map<string, { url: string; title?: string }>> {
+  const defs = new Map<string, { url: string; title?: string }>();
+
+  visit(tree, "definition", (node: Definition) => {
+    const id = node.identifier.toLowerCase(); // Normalize!
+    
+    const value: { url: string; title?: string } = { url: node.url };
+    if (node.title != null) value.title = node.title;
+
+    defs.set(id, value);
+  });
+
+  return defs;
+}

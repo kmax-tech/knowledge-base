@@ -1,0 +1,121 @@
+import fs from "fs/promises";
+import path from "path";
+import yaml from "js-yaml";
+import { nanoid } from "nanoid";
+import type { Database } from "sqlite";
+import { generateUniqueId } from "./markdown-utils.js"; // ✅ from your core
+
+
+/**
+ * Create a new Markdown file and register it fully in the DB.
+ */
+export async function createMarkdownFile(
+  db: Database,
+  dir: string,
+  title: string,
+  titleShort?: string,
+  tags?: string[] // optional tags
+): Promise<string> {
+  // ensure the directory exists
+  await fs.mkdir(dir, { recursive: true });
+
+  // generate a unique short ID and timestamp
+  const mdId = await generateUniqueId(db);
+  const createdAt = new Date().toISOString();
+
+  // create a safe, filesystem-friendly filename
+  const safeTitle = title
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .toLowerCase();
+
+  const filename = `${safeTitle || mdId}.md`;
+  const filePath = path.join(dir, filename);
+
+  // construct YAML header
+  const header = {
+    title,
+    title_short: titleShort || title,
+    id: mdId,
+    created_at: createdAt,
+    tags: tags || [],
+  };
+
+  const yamlHeader = `---\n${yaml.dump(header)}---\n\n`;
+
+  // write the Markdown file
+  await fs.writeFile(filePath, yamlHeader, "utf8");
+
+  // store metadata in DB
+  const relPath = path.relative(process.cwd(), filePath);
+  await db.run(
+    `INSERT OR REPLACE INTO markdown_files (id, path, title, title_short)
+     VALUES (?, ?, ?, ?)`,
+    mdId,
+    relPath,
+    header.title,
+    header.title_short
+  );
+
+  console.log(`📝 Created new Markdown file: ${filePath}`);
+  return filePath;
+}
+
+/**
+ * Create a Markdown file and register only the ID in the DB.
+ */
+export async function createMarkdownFileRegisterIdOnly(
+  db: Database,
+  dir: string,
+  title: string,
+  titleShort?: string,
+  tags?: string[]
+): Promise<{ id: string; filePath: string; content: string }> {
+  // ensure the directory exists
+  await fs.mkdir(dir, { recursive: true });
+
+  // create new short ID and timestamp
+  const id = nanoid(8);
+  const createdAt = new Date().toISOString();
+
+  // generate filename
+  const safeTitle = title
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .toLowerCase();
+
+  const filename = `${safeTitle || id}.md`;
+  const filePath = path.join(dir, filename);
+
+  // construct YAML header
+  const header = {
+    title,
+    title_short: titleShort || title,
+    id,
+    created_at: createdAt,
+    tags: tags || [],
+  };
+
+  const yamlHeader = `---\n${yaml.dump(header)}---\n\n`;
+  const body = `# ${title}\n\n`;
+  const content = yamlHeader + body;
+
+  // write the file
+  await fs.writeFile(filePath, content, "utf8");
+
+  // register only ID + metadata (path can be updated later)
+  await db.run(
+    `INSERT OR IGNORE INTO markdown_files (id, path, title, title_short)
+     VALUES (?, NULL, ?, ?)`,
+    id,
+    header.title,
+    header.title_short
+  );
+
+  console.log(`📝 Created note "${title}"`);
+  console.log(`📦 Registered ID '${id}' in DB (path pending)`);
+
+  return { id, filePath, content };
+}

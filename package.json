@@ -1,0 +1,35 @@
+{
+  "name": "remark-update-refs",
+  "version": "1.0.0",
+  "description": "",
+  "main": "main.js",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "create": "tsx src/cli/main.ts create",
+    "create-id": "tsx src/cli/main.ts create-id",
+    "sync": "tsx src/cli/main.ts sync",
+    "update-links": "tsx src/cli/main.ts update-links"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "js-yaml": "^4.1.0",
+    "nanoid": "^5.1.6",
+    "remark": "^15.0.1",
+    "remark-frontmatter": "^5.0.0",
+    "sqlite": "^5.1.1",
+    "sqlite3": "^5.1.7",
+    "unist-util-visit": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/minimatch": "^5.1.2",
+    "@types/node": "^24.9.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.3"
+  }
+}

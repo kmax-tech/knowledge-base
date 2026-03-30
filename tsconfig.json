@@ -1,0 +1,47 @@
+{
+  "compilerOptions": {
+    // === File Layout ===
+    "rootDir": "./src",
+    "outDir": "./dist",
+
+    // === Environment ===
+    "module": "nodenext",             // Correct for ESM with Node
+    "moduleResolution": "nodenext",   // Match Node's import rules
+    "target": "ESNext",
+    "lib": ["ESNext"],
+    "types": ["node"],
+
+    // === Output ===
+    "sourceMap": true,
+    "declaration": true,
+    "declarationMap": true,
+
+    // === Type Safety ===
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "skipLibCheck": true,
+
+    // === Interop ===
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "allowSyntheticDefaultImports": true,
+    "verbatimModuleSyntax": true, // keeps your import paths exactly as written
+
+    // === Extra Options ===
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noUncheckedSideEffectImports": true,
+
+    // === Optional: Path aliases (for cleaner imports) ===
+    "ignoreDeprecations": "6.0",
+    "baseUrl": ".",
+    "paths": {
+      "@core/*": ["src/core/*"],
+      "@update/*": ["src/update/*"],
+      "@cli/*": ["src/cli/*"]
+    }
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

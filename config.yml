@@ -1,0 +1,8 @@
+ROOT_DIR: "/Users/max/projects/helpers_utils/remark-update-refs"
+DB_PATH: "/Users/max/projects/helpers_utils/remark-update-refs/markdown_ids.db"
+ignore:
+  - node_modules
+  - .git
+  - drafts/
+  - "**/private/**"
+  - "*.tmp.md"
