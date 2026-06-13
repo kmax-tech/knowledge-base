@@ -3,10 +3,9 @@ import fs from "fs";
 import path from "path";
 import type { Database } from "sqlite";
 import { loadConfig } from "../../core/config.js";
-import { getDbConnection, closeDb, initDb } from "../../core/db.js";
+import { getDbConnection, closeDb } from "../../core/db.js";
 import {
   createMarkdownFile,
-  createMarkdownFileRegisterIdOnly,
   reserveId,
 } from "../../core/create-markdown.js";
 import { scanAndStoreMarkdownIds } from "../../index/markdown-index.js";
@@ -59,19 +58,19 @@ async function handleRequest(
         req.title,
         req.titleShort,
         undefined,
-        { stdout: false }
+        { registerPath: true }
       );
       return { ok: true, id, content };
     }
     case "create-id": {
       const outDir = req.dir || path.join(rootDir, "notes");
-      const { id, content } = await createMarkdownFileRegisterIdOnly(
+      const { id, content } = await createMarkdownFile(
         db,
         outDir,
         req.title,
         req.titleShort,
         undefined,
-        { stdout: false }
+        { registerPath: false, includeHeading: true }
       );
       return { ok: true, id, content };
     }
@@ -95,15 +94,14 @@ export async function serverCommand(socketPath?: string) {
   const isNewDb = !fs.existsSync(config.dbPath);
 
   const db = await getDbConnection(config.dbPath);
-  await initDb(db);
 
   // Index existing markdown files on first run
   if (isNewDb) {
     console.log("No existing database found. Indexing markdown files...");
-    await scanAndStoreMarkdownIds(config.rootDir, db, config.ignore);
+    await scanAndStoreMarkdownIds(config.rootDirs, db, config.ignore);
   }
 
-  const sock = socketPath || "/tmp/remark-refs.sock";
+  const sock = socketPath || "/tmp/noteweave.sock";
 
   // Remove stale socket file
   try {

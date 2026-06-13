@@ -1,25 +1,20 @@
 import type { Database } from "sqlite";
-import { loadConfig } from "../../core/config.js";
-import { getDbConnection, closeDb } from "../../core/db.js";
+import type { Config } from "../../core/config.js";
 import { scanAndStoreMarkdownIds } from "../../index/markdown-index.js";
 
 /**
- * Scans all markdown files under the configured root directory,
+ * Scans all markdown files under the configured root directories,
  * ensures each has a YAML ID, and syncs them with the database.
  */
-export async function main(): Promise<void> {
-  const { rootDir, dbPath, ignore } = await loadConfig();
-
-  console.log(`📁 Scanning markdown root: ${rootDir}`);
-  if (ignore.length > 0) console.log(`🚫 Ignoring: ${ignore.join(", ")}`);
-
-  // ✅ Use your unified DB connection helper
-  const db: Database = await getDbConnection(dbPath);
-
-  try {
-    await scanAndStoreMarkdownIds(rootDir, db, ignore);
-    console.log(`✅ Markdown IDs synced with ${dbPath}`);
-  } finally {
-    await closeDb();
+export async function syncCommand(db: Database, config: Config): Promise<void> {
+  if (config.rootDirs.length === 1) {
+    console.log(`📁 Scanning markdown root: ${config.rootDirs[0]}`);
+  } else {
+    console.log(`📁 Scanning ${config.rootDirs.length} markdown roots:`);
+    for (const r of config.rootDirs) console.log(`   - ${r}`);
   }
+  if (config.ignore.length > 0) console.log(`🚫 Ignoring: ${config.ignore.join(", ")}`);
+
+  await scanAndStoreMarkdownIds(config.rootDirs, db, config.ignore);
+  console.log(`✅ Markdown IDs synced with ${config.dbPath}`);
 }

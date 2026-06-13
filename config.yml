@@ -1,8 +1,15 @@
-ROOT_DIR: "/Users/max/projects/helpers_utils/remark-update-refs"
-DB_PATH: "/Users/max/projects/helpers_utils/remark-update-refs/markdown_ids.db"
+ROOT_DIRS:
+  - /Users/max/work
+  - /Users/max/projects/noteweave
+DB_PATH: /Users/max/projects/noteweave/markdown_ids.db
 ignore:
   - node_modules
   - .git
+  - "**/library/pdfs/**"
+  - "**/_pdf-archive-pre-migration/**"
+  - "**/.venv/**"
+  - "**/venv/**"
+  - "**/__pycache__/**"
+  - "*.tmp.md"
   - drafts/
   - "**/private/**"
-  - "*.tmp.md"
