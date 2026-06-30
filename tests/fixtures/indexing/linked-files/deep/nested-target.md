@@ -1,6 +1,6 @@
 ---
 title: nested target
-id: nested-target-note-WE9R2kkdfOpL
+note_id: nested-target-note-WE9R2kkdfOpL
 created_at: '2025-10-22T08:50:36.459Z'
 tags: []
 ---

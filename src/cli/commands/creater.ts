@@ -1,66 +1,41 @@
 import path from "path";
-import type { Database } from "sqlite"; // ✅ for type clarity
-import { loadConfig } from "../../core/config.js";
-import { getDbConnection, closeDb } from "../../core/db.js";
-import {
-  createMarkdownFile,
-  createMarkdownFileRegisterIdOnly,
-} from "../../core/create-markdown.js";
+import type { Database } from "sqlite";
+import type { Config } from "../../core/config.js";
+import { createMarkdownFile } from "../../core/create-markdown.js";
 
 /**
- * === Full creation ===
- * Creates a markdown file and registers both ID + path in DB.
- * If `stdout` is true, prints content to stdout instead of writing a file.
+ * Full creation: creates markdown file + registers ID and path in DB.
  */
 export async function createCommand(
+  db: Database,
+  config: Config,
   title: string,
   titleShort?: string,
   dir?: string,
   options?: { stdout?: boolean }
 ) {
-  const config = await loadConfig();
-  const db: Database = await getDbConnection(config.dbPath);
-
   const outDir = dir || path.join(config.rootDir, "notes");
-  const { filePath } = await createMarkdownFile(db, outDir, title, titleShort, undefined, options);
-
-  if (!options?.stdout) {
-    console.log(`✅ Created: ${filePath}`);
-  }
-  await closeDb();
+  await createMarkdownFile(db, outDir, title, titleShort, undefined, {
+    stdout: options?.stdout ?? false,
+    registerPath: true,
+  });
 }
 
 /**
- * === ID-only creation ===
- * Creates the markdown file but only registers its ID in the DB (no path yet).
- * Useful for manual workflows or pre-registration.
- * If `stdout` is true, prints content to stdout instead of writing a file.
+ * ID-only creation: creates markdown file, registers only ID (path filled by sync).
  */
 export async function createIdOnlyCommand(
+  db: Database,
+  config: Config,
   title: string,
   titleShort?: string,
   dir?: string,
   options?: { stdout?: boolean }
 ) {
-  const config = await loadConfig();
-  const db: Database = await getDbConnection(config.dbPath);
-
   const outDir = dir || path.join(config.rootDir, "notes");
-  const { id, filePath, content } = await createMarkdownFileRegisterIdOnly(
-    db,
-    outDir,
-    title,
-    titleShort,
-    undefined,
-    options
-  );
-
-  if (!options?.stdout) {
-    console.log(`\n✅ Created: ${filePath}`);
-    console.log(`🆔 Registered ID: ${id} (path pending sync)`);
-    console.log("\n📋 Markdown content:\n");
-    console.log(content);
-  }
-
-  await closeDb();
+  await createMarkdownFile(db, outDir, title, titleShort, undefined, {
+    stdout: options?.stdout ?? false,
+    registerPath: false,
+    includeHeading: true,
+  });
 }

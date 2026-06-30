@@ -1,0 +1,71 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What This Is
+
+A CLI tool for managing cross-references between Markdown notes. Notes get a unique handle in YAML frontmatter (`note_id`), and the tool resolves `[id]` references into proper Markdown links with correct relative paths. Built on remark (AST-based Markdown transforms) and SQLite.
+
+The frontmatter key is **`note_id`, not `id`**, deliberately: other tools in the wider library stack (scrinium, library-utils) write their own `id` into the same notes. noteweave owns `note_id` exclusively and never adopts or overwrites a foreign `id`. The SQLite column is still named `id` internally — only the on-disk frontmatter key differs.
+
+## Commands
+
+```bash
+# Run CLI commands via npm scripts
+npm run sync                              # Index all markdown files + IDs into SQLite
+npm run update-links -- ./notes/foo.md    # Resolve [id] references in a file
+npm run update-links -- ./notes/ --debug  # Dry run (writes to *-debug.md)
+npm run create -- "Title"                 # Create note + register ID and path in DB
+npm run create-id -- "Title"              # Create note + register ID only (path filled on sync)
+npm run server                            # Start Unix socket server
+npm run migrate-note-id                   # Migrate legacy frontmatter id → note_id (dry-run)
+npm run migrate-note-id -- --apply        # ...write the changes
+
+# Run tests
+npx vitest           # Run all tests
+npx vitest run       # Run once (no watch)
+npx vitest <pattern> # Run tests matching pattern
+
+# Run TypeScript directly (no build step needed)
+tsx src/cli/main.ts <command> [args]
+```
+
+There is no build/compile step for development — everything runs via `tsx`. TypeScript compilation (`tsc`) is only for producing dist output.
+
+## Architecture
+
+### Two-phase pipeline
+
+1. **Sync (indexing)** — `src/index/markdown-index.ts` runs two passes:
+   - Pass 1: Walk all `.md` files, ensure each has a YAML frontmatter `note_id` (`ensureYamlId`), store metadata in `markdown_files` table. A `note_id` is regenerated only on a genuine collision — a *different* file already owning that handle (path-aware check) — so re-syncing the same file keeps its handle stable. A pre-rename `id` is adopted into `note_id` only if this exact file already owns it in the DB.
+   - Pass 2: Parse each file's AST, extract reference-style links, resolve against known IDs, store edges in `file_links` table
+
+2. **Update-links** — `src/update/update-markdown-references.ts` per file:
+   - Parse to AST, remove existing `## References` section, extract `[id]` usages
+   - Bulk-resolve IDs via DB, update AST (rewrite link text + append definitions)
+   - Append visible References section (outgoing "Links to" + incoming "Referenced by")
+   - Stringify AST back to Markdown
+
+### Key modules
+
+- **`src/core/markdown-utils.ts`** — AST parsing/stringify (remark + remarkFrontmatter), file walking with minimatch ignore, YAML ID generation (nanoid)
+- **`src/core/reference-utils.ts`** — AST visitors: `findRefs` extracts linkReference nodes and shorthand `[id]` from text nodes; `updateRefs` rewrites usages and definitions
+- **`src/core/reference-db.ts`** — `getInfoForRefs`: bulk SQL lookup matching both `id` and `title_short`, returns `RefInfoMap` with relative paths
+- **`src/core/db.ts`** — SQLite singleton connection; schema has `markdown_files(id, path, title, title_short)` and `file_links(source_id, target_id)`
+- **`src/cli/commands/server.ts`** — Unix socket server accepting JSON requests for `create`, `create-id`, `reserve-id`
+
+### Configuration
+
+`config.yml` at project root defines `ROOT_DIR`, `DB_PATH`, and `ignore` patterns (minimatch). Loaded by `src/core/config.ts`.
+
+### Testing
+
+Tests use vitest with fixtures in `tests/fixtures/indexing/`. Tests copy fixtures to `tests/tmp/`, create a fresh SQLite DB, run the indexing pipeline, then assert on link resolution. The DB singleton must be closed between tests via `closeDb()`.
+
+## Conventions
+
+- ESM throughout (`"type": "module"` in package.json, `"module": "nodenext"` in tsconfig)
+- All imports use `.js` extensions (required by NodeNext module resolution)
+- IDs are normalized to lowercase everywhere
+- Frontmatter handle is `note_id` (owned exclusively); a foreign `id` is never read except for the guarded one-time migration in `ensureYamlId`. DB column stays `id`.
+- The `tools/` directory contains Python helper scripts (not part of the main TypeScript tool)

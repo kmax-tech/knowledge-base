@@ -1,16 +1,17 @@
 {
-  "name": "remark-update-refs",
+  "name": "noteweave",
   "version": "1.0.0",
   "description": "",
   "main": "main.js",
   "scripts": {
     "start": "tsx src/main.ts",
-    "test": "echo \"Error: no test specified\" && exit 1",
     "create": "tsx src/cli/main.ts create",
     "create-id": "tsx src/cli/main.ts create-id",
     "sync": "tsx src/cli/main.ts sync",
     "update-links": "tsx src/cli/main.ts update-links",
-    "server": "tsx src/cli/main.ts server"
+    "server": "tsx src/cli/main.ts server",
+    "migrate-note-id": "tsx scripts/migrate-note-id.ts",
+    "test": "vitest run"
   },
   "keywords": [],
   "author": "",

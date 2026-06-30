@@ -51,7 +51,15 @@ async function buildReferencesSection(
   if (!yamlNode) return [];
 
   const frontmatter = yaml.load(yamlNode.value) as Record<string, unknown>;
-  const fileId = typeof frontmatter?.id === "string" ? frontmatter.id.toLowerCase() : null;
+  // Prefer note_id; fall back to a legacy `id` (the DB lookup below gates it, so
+  // a foreign id that isn't ours simply finds no row and no-ops).
+  const rawId =
+    typeof frontmatter?.note_id === "string"
+      ? frontmatter.note_id
+      : typeof frontmatter?.id === "string"
+        ? frontmatter.id
+        : null;
+  const fileId = rawId ? rawId.toLowerCase() : null;
   if (!fileId) return [];
 
   // Verify this ID exists in DB
@@ -213,7 +221,7 @@ export async function updateMarkdownFile(
   }
 
   // --- 6. Apply AST transformations ---
-  await updateRefs(tree, async () => infoMap);
+  updateRefs(tree, infoMap);
 
   // --- 7. Append visible References section ---
   const refSection = await buildReferencesSection(filePath, dbPath, tree);

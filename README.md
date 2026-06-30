@@ -1,21 +1,25 @@
-# remark-update-refs
+# noteweave
 
-A CLI tool for managing cross-references between Markdown notes. Each note gets a unique ID in its YAML frontmatter, and the tool automatically resolves `[id]` references into proper Markdown links with correct relative paths.
+A CLI tool for managing cross-references between Markdown notes. Each note gets a unique ID in its YAML frontmatter (`note_id`), and the tool automatically resolves `[id]` references into proper Markdown links with correct relative paths.
 
 Built on [remark](https://github.com/remarkjs/remark) for safe AST-based Markdown transformations and SQLite for tracking file IDs.
 
 ## How it works
 
-1. **Every note gets an ID** — stored in YAML frontmatter:
+1. **Every note gets a `note_id`** — stored in YAML frontmatter:
 
    ```markdown
    ---
    title: Slip Box
    title_short: slip box
-   id: YqUqZeJT
+   note_id: YqUqZeJT
    created_at: '2025-11-11T16:52:10.806Z'
    ---
    ```
+
+   > The field is `note_id`, not `id`, on purpose: other tools (e.g. scrinium)
+   > write their own `id` into the same notes. noteweave owns `note_id`
+   > exclusively and never touches a foreign `id`. See "Migration" below.
 
 2. **Reference other notes by ID** — use standard Markdown reference-style links:
 
@@ -44,7 +48,7 @@ npm run create -- "My New Note"
 # Create a note with only ID registration (path filled on next sync)
 npm run create-id -- "Quick Draft"
 
-# Scan all Markdown files, assign IDs where missing, update the database
+# Scan all Markdown files, assign note_ids where missing, update the database
 npm run sync
 
 # Resolve [id] references in a file or directory
@@ -68,6 +72,23 @@ ignore:
   - "**/private/**"
   - "*.tmp.md"
 ```
+
+## Migration (`id` → `note_id`)
+
+Earlier versions stored the handle under `id`, which collided with the `id`
+other tools write into the same notes. The handle now lives in its own
+`note_id` field. To migrate existing noteweave notes — copying each tracked
+note's `id` into `note_id`, value unchanged, so existing `[handle]` links keep
+resolving:
+
+```bash
+npm run migrate-note-id            # dry-run: report what would change
+npm run migrate-note-id -- --apply # write the changes
+```
+
+Run this **before** the first `sync` after upgrading. Only notes already tracked
+in the DB are touched; foreign notes are left alone. The old `id` field is left
+in place (it may belong to another tool).
 
 ## Tests
 

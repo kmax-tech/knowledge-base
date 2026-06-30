@@ -10,7 +10,7 @@ export async function initDb(db: Database): Promise<void> {
   await db.exec(`
     CREATE TABLE IF NOT EXISTS markdown_files (
       id TEXT PRIMARY KEY,
-      path TEXT NOT NULL,
+      path TEXT,
       title TEXT,
       title_short TEXT
     );

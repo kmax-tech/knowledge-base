@@ -23,7 +23,7 @@ model = "gpt-4o-2024-08-06"  # or "gpt-3.5-turbo"
 # gpt-4o-mini-2024-07-18
 
 DEFAULT_STORE_OF_FILES = "/Users/max/work/tmp"
-REMARK_REFS_SOCKET = "/tmp/remark-refs.sock"
+NOTEWEAVE_SOCKET = "/tmp/noteweave.sock"
 
 
 # === LOGGING SETUP ===
@@ -40,7 +40,7 @@ logging.basicConfig(
 
 def reserve_id_from_server(title, title_short=None):
     """
-    Request a unique ID and base header from the remark-refs socket server.
+    Request a unique ID and base header from the noteweave socket server.
     Falls back to a random hex ID if the server is not running.
     """
     req = {"command": "reserve-id", "title": title}
@@ -49,7 +49,7 @@ def reserve_id_from_server(title, title_short=None):
 
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(REMARK_REFS_SOCKET)
+        sock.connect(NOTEWEAVE_SOCKET)
         sock.sendall(json.dumps(req).encode())
         sock.shutdown(socket.SHUT_WR)
 
@@ -67,9 +67,9 @@ def reserve_id_from_server(title, title_short=None):
         else:
             print(f"⚠️ Server error: {resp.get('error')}. Falling back to random ID.")
     except (ConnectionRefusedError, FileNotFoundError):
-        print("⚠️ remark-refs server not running. Using random ID (run `npm run server` to enable).")
+        print("⚠️ noteweave server not running. Using random ID (run `npm run server` to enable).")
     except Exception as e:
-        print(f"⚠️ Could not reach remark-refs server: {e}. Falling back to random ID.")
+        print(f"⚠️ Could not reach noteweave server: {e}. Falling back to random ID.")
 
     # Fallback: prefixed ID so unregistered ones are easy to find later
     # e.g. grep for "unsynced-" in frontmatter to find notes needing registration
@@ -329,7 +329,7 @@ def sanitize_filename(filename):
 def extract_metadata(text):
     """
     Uses GPT to get metadata and constructs filename + YAML front matter.
-    Requests a unique ID from the remark-refs server to avoid duplicates.
+    Requests a unique ID from the noteweave server to avoid duplicates.
     """
     global FILE_NAME
     metadata = ask_metadata_from_gpt(text)
@@ -342,7 +342,7 @@ def extract_metadata(text):
     FILE_NAME = f"{first_author}{year_short}-{title_slug}"
     filename = f"{FILE_NAME}.md"
 
-    # Get unique ID (and base header) from remark-refs server
+    # Get unique ID (and base header) from noteweave server
     ref_id, base_header = reserve_id_from_server(
         title=metadata["title"],
         title_short=f"{first_author}{year_short}",

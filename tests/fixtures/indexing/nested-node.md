@@ -1,6 +1,6 @@
 ---
 title: nested-note
-id: nested-noteWE12339R2OpL
+note_id: nested-noteWE12339R2OpL
 created_at: '2025-10-22T08:50:36.459Z'
 tags: []
 ---

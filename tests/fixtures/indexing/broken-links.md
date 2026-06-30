@@ -1,6 +1,6 @@
 ---
 title: broken links
-id: broken-E9R2OpL
+note_id: broken-E9R2OpL
 created_at: '2025-10-22T08:50:36.459Z'
 tags: []
 ---

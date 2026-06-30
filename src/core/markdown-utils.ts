@@ -18,6 +18,10 @@ import remarkFrontmatter from "remark-frontmatter";
  * === Interfaces ===
  */
 export interface MarkdownHeader {
+  /** noteweave's own link handle. Distinct from any `id` another tool
+   * (e.g. scrinium) may write into the same frontmatter — see ensureYamlId. */
+  note_id?: string;
+  /** Legacy / foreign id field. Read only for one-time migration; never owned. */
   id?: string;
   title?: string;
   title_short?: string;
@@ -34,6 +38,18 @@ export async function idExists(db: Database, id: string): Promise<boolean> {
     id
   );
   return Boolean(row);
+}
+
+/**
+ * Absolute path of the file currently registered under `id`, or null if the id
+ * is unknown or its row has no path yet (a reserved-but-unsynced id).
+ */
+async function idOwnerPath(db: Database, id: string): Promise<string | null> {
+  const row = await db.get<{ path: string | null }>(
+    "SELECT path FROM markdown_files WHERE id = ?",
+    String(id).toLowerCase()
+  );
+  return row?.path ?? null;
 }
 
 /**
@@ -69,17 +85,40 @@ export async function ensureYamlId(
     return null;
   }
 
-  let mdId = header.id;
-  if (!mdId || (await idExists(db, mdId))) {
-    mdId = await generateUniqueId(db);
-    header.id = mdId;
+  const absPath = path.resolve(filePath);
+  let noteId = typeof header.note_id === "string" ? header.note_id : undefined;
+
+  // One-time, in-place migration from the pre-rename `id` field: adopt a legacy
+  // `id` ONLY if this exact file already owns it in our DB (i.e. noteweave
+  // minted it before the rename). A foreign `id` — e.g. scrinium's citation
+  // key — is never adopted; that decoupling is the whole point of note_id.
+  if (!noteId && typeof header.id === "string") {
+    const owner = await idOwnerPath(db, header.id);
+    if (owner && path.resolve(owner) === absPath) {
+      noteId = header.id;
+    }
+  }
+
+  if (!noteId) {
+    noteId = await generateUniqueId(db);
+  } else {
+    // Regenerate only on a genuine collision: a *different* file already owns
+    // this note_id. Re-syncing the same file must keep its handle stable.
+    const owner = await idOwnerPath(db, noteId);
+    if (owner && path.resolve(owner) !== absPath) {
+      noteId = await generateUniqueId(db);
+    }
+  }
+
+  if (header.note_id !== noteId) {
+    header.note_id = noteId;
 
     const newHeader = `---\n${yaml.dump(header)}---\n\n`;
     const newText = newHeader + content.trimStart() + "\n";
     await fs.writeFile(filePath, newText, "utf8");
   }
 
-  return { id: mdId, header };
+  return { id: noteId, header };
 }
 
 /**

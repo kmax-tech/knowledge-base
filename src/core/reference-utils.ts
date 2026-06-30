@@ -198,19 +198,13 @@ function appendDefinition(tree: Root, def: Definition) {
 }
 
 /**
- * Main entry: update all refs
+ * Main entry: update all refs.
+ * Accepts a pre-computed infoMap to avoid redundant AST traversal.
  */
-export async function updateRefs(
+export function updateRefs(
   tree: Root,
-  getInfoForRefs: (refs: string[]) => Promise<RefInfoMap>
+  infoMap: RefInfoMap
 ) {
-  const { usages } = findRefs(tree);
-
-  // Normalize IDs before DB lookup
-  const refIds = [...new Set(usages.map((u) => u.ref.toLowerCase()))];
-
-  const infoMap = await getInfoForRefs(refIds);
-
   updateReferenceUsages(tree, infoMap);
   updateReferenceDefinitions(tree, infoMap);
 }

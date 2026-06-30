@@ -1,6 +1,6 @@
 ---
 title: example
-id: example-WE9R2O24
+note_id: example-WE9R2O24
 created_at: '2025-10-22T08:50:36.459Z'
 tags: []
 ---

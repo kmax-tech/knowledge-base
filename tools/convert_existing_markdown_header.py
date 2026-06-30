@@ -1,7 +1,47 @@
+import json
 import re
+import socket
 import uuid
 import yaml
 from pathlib import Path
+
+NOTEWEAVE_SOCKET = "/tmp/noteweave.sock"
+
+
+def reserve_id_from_server(title, title_short=None):
+    """
+    Request a unique ID and base header from the noteweave socket server.
+    Falls back to a prefixed random ID if the server is not running.
+    """
+    req = {"command": "reserve-id", "title": title}
+    if title_short:
+        req["titleShort"] = title_short
+
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(NOTEWEAVE_SOCKET)
+        sock.sendall(json.dumps(req).encode())
+        sock.shutdown(socket.SHUT_WR)
+
+        data = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        sock.close()
+
+        resp = json.loads(data.decode())
+        if resp.get("ok"):
+            return resp["id"], resp.get("header", {})
+        else:
+            print(f"⚠️ Server error: {resp.get('error')}. Falling back to random ID.")
+    except (ConnectionRefusedError, FileNotFoundError):
+        print("⚠️ noteweave server not running. Using random ID (run `npm run server` to enable).")
+    except Exception as e:
+        print(f"⚠️ Could not reach noteweave server: {e}. Falling back to random ID.")
+
+    return f"unsynced-{uuid.uuid4().hex[:8]}", {}
 
 def extract_metadata_to_yaml(md_path, default_tags=None, version="1.0", show_only=False):
     """
@@ -39,7 +79,7 @@ def extract_metadata_to_yaml(md_path, default_tags=None, version="1.0", show_onl
 
         # Extract key-value pairs
         for match in match_list:
-            key = match.group(1).strip().lower()
+            key = match.group(1).strip().rstrip(":").strip().lower()
             val = match.group(2).strip()
 
             # 🔹 Normalize specific keys
@@ -51,8 +91,21 @@ def extract_metadata_to_yaml(md_path, default_tags=None, version="1.0", show_onl
         # Remaining text after metadata
         rest = "\n".join(lines[rest_start:])
 
-    # Add or update automatic fields
-    metadata.setdefault("id", uuid.uuid4().hex[:8])
+    # Extract title from first heading if not in metadata
+    if "title" not in metadata:
+        heading_match = re.search(r"^#\s+(.+)", rest, re.MULTILINE)
+        if heading_match:
+            metadata["title"] = heading_match.group(1).strip()
+
+    # Get base header from server if no ID exists yet
+    if "id" not in metadata:
+        title = metadata.get("title", md_path.stem)
+        title_short = metadata.get("title_short")
+        ref_id, base_header = reserve_id_from_server(title, title_short)
+        # Server header provides defaults, file-extracted metadata takes priority
+        merged = {**base_header, **metadata}
+        merged["id"] = ref_id
+        metadata = merged
     metadata.setdefault("tags", default_tags)
     metadata.setdefault("bibtex", "")
     metadata["version"] = version
