@@ -23,7 +23,11 @@ interface ReserveIdRequest {
   titleShort?: string;
 }
 
-type Request = CreateRequest | ReserveIdRequest;
+interface PingRequest {
+  command: "ping";
+}
+
+type Request = CreateRequest | ReserveIdRequest | PingRequest;
 
 interface CreateResponse {
   ok: true;
@@ -37,12 +41,21 @@ interface ReserveIdResponse {
   header: Record<string, unknown>;
 }
 
+interface PongResponse {
+  ok: true;
+  pong: true;
+}
+
 interface ErrorResponse {
   ok: false;
   error: string;
 }
 
-type Response = CreateResponse | ReserveIdResponse | ErrorResponse;
+type Response =
+  | CreateResponse
+  | ReserveIdResponse
+  | PongResponse
+  | ErrorResponse;
 
 async function handleRequest(
   db: Database,
@@ -50,6 +63,9 @@ async function handleRequest(
   req: Request
 ): Promise<Response> {
   switch (req.command) {
+    case "ping": {
+      return { ok: true, pong: true };
+    }
     case "create": {
       const outDir = req.dir || path.join(rootDir, "notes");
       const { id, content } = await createMarkdownFile(
@@ -108,40 +124,75 @@ export async function serverCommand(socketPath?: string) {
     fs.unlinkSync(sock);
   } catch {}
 
-  const server = net.createServer((conn) => {
+  // allowHalfOpen keeps OUR writable side open after the client half-closes its
+  // write side (SHUT_WR). Without it, Node auto-ends our side on the peer's FIN,
+  // so an async handler (DB/file I/O) resolves too late and the reply is dropped.
+  const server = net.createServer({ allowHalfOpen: true }, (conn) => {
+    // A client may fully close the socket on stdin EOF (e.g. macOS `nc -U`)
+    // before/while we reply. Swallow the resulting EPIPE/ECONNRESET so one
+    // client can never crash the daemon.
+    conn.on("error", () => {});
+
     let data = "";
-    conn.on("data", (chunk) => {
-      data += chunk.toString();
-    });
-    conn.on("end", async () => {
+    let handled = false;
+
+    // Respond as soon as a COMPLETE JSON request has arrived — do not wait for
+    // the connection's half-close. This makes the protocol work with clients
+    // that send-then-fully-close (macOS nc) as well as half-closing ones.
+    const tryHandle = async () => {
+      if (handled) return;
+      let req: Request;
+      try {
+        req = JSON.parse(data);
+      } catch {
+        return; // not a complete JSON object yet — wait for more data
+      }
+      handled = true;
+
       let response: Response;
       try {
-        const req: Request = JSON.parse(data);
-        if (!req.command || !req.title) {
-          response = { ok: false, error: "Missing 'command' or 'title'" };
+        if (!req.command) {
+          response = { ok: false, error: "Missing 'command'" };
+        } else if (req.command !== "ping" && !(req as { title?: string }).title) {
+          response = { ok: false, error: "Missing 'title'" };
         } else {
           response = await handleRequest(db, config.rootDir, req);
         }
       } catch (err: any) {
         response = { ok: false, error: err.message || String(err) };
       }
-      conn.write(JSON.stringify(response));
+
+      if (conn.writable) conn.write(JSON.stringify(response));
       conn.end();
+    };
+
+    conn.on("data", (chunk) => {
+      data += chunk.toString();
+      void tryHandle();
+    });
+    conn.on("end", () => {
+      void tryHandle();
     });
   });
 
-  server.listen(sock, () => {
-    console.log(`Listening on ${sock}`);
-  });
+  // Block until the daemon is shut down. Without this, serverCommand would
+  // return as soon as the (event-driven) server starts listening, and main.ts's
+  // `finally { closeDb() }` would close the DB out from under the live server —
+  // leaving create/reserve-id failing with "Database is closed".
+  await new Promise<never>(() => {
+    server.listen(sock, () => {
+      console.log(`Listening on ${sock}`);
+    });
 
-  const shutdown = async () => {
-    server.close();
-    try {
-      fs.unlinkSync(sock);
-    } catch {}
-    await closeDb();
-    process.exit(0);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+    const shutdown = async () => {
+      server.close();
+      try {
+        fs.unlinkSync(sock);
+      } catch {}
+      await closeDb();
+      process.exit(0);
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
 }

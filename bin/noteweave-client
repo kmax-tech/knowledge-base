@@ -1,0 +1,63 @@
+#!/bin/bash
+# Thin entry-point for the noteweave socket server (modelled on bin/perlege):
+# lazy-starts the server on first use, then forwards the JSON request read from
+# stdin and prints the server's response on stdout.
+#
+# Usage:
+#   echo '{"command":"create","title":"My Note"}' | noteweave-client
+#   echo '{"command":"ping"}'                       | noteweave-client
+#
+# Environment:
+#   NOTEWEAVE_SOCK  — socket path (default /tmp/noteweave.sock)
+#   NOTEWEAVE_LOG   — server log file (default /tmp/noteweave.log)
+set -euo pipefail
+
+SOCK="${NOTEWEAVE_SOCK:-/tmp/noteweave.sock}"
+LOG_FILE="${NOTEWEAVE_LOG:-/tmp/noteweave.log}"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Reliable UNIX-socket request/response: send stdin, half-close the write side,
+# read the full reply. macOS `nc -U` races (it exits on stdin EOF before an
+# async reply arrives), so we use python3 (always present on macOS) instead.
+_PYCLIENT='
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.sendall(sys.stdin.buffer.read())
+try:
+    s.shutdown(socket.SHUT_WR)
+except OSError:
+    pass
+buf = b""
+while True:
+    c = s.recv(4096)
+    if not c:
+        break
+    buf += c
+sys.stdout.buffer.write(buf)
+'
+
+request() { python3 -c "$_PYCLIENT" "$SOCK"; }
+
+# Health probe: a live server answers ping with {"ok":true,...}. Going through
+# the socket (not just `[ -S ]`) also rejects a stale socket file left by a crash.
+probe() {
+  [ -S "$SOCK" ] || return 1
+  printf '{"command":"ping"}' | request 2>/dev/null | grep -q '"ok":true'
+}
+
+ensure_server() {
+  probe && return 0
+  echo "noteweave: server not running — starting…" >&2
+  ( cd "$PROJECT_DIR" && nohup node_modules/.bin/tsx src/cli/main.ts server "$SOCK" >"$LOG_FILE" 2>&1 & disown ) || true
+  # Wait up to ~10s (first run also indexes the corpus, so allow a margin).
+  for _ in $(seq 1 40); do
+    sleep 0.25
+    probe && { echo "noteweave: server up (logs → $LOG_FILE)" >&2; return 0; }
+  done
+  echo "noteweave: ERROR server did not come up; see $LOG_FILE" >&2
+  return 1
+}
+
+ensure_server
+request
