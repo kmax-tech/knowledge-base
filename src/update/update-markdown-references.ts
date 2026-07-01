@@ -191,6 +191,16 @@ export async function updateMarkdownFile(
   dbPath: string,
   { debug = false }: { debug?: boolean } = {}
 ): Promise<void> {
+  // update-links rewrites the whole file via a markdown AST round-trip, which
+  // would reflow the body and can break Quarto-specific syntax ({python} cells,
+  // ::: divs, {{< shortcodes >}}). .qmd participate in the note_id ref *graph*
+  // (sync indexes them), but we never rewrite them here. Guard centrally so the
+  // directory walk (which yields .qmd) can't touch them.
+  if (!filePath.endsWith(".md")) {
+    console.log(`ℹ️ Skipping ${filePath} — update-links only rewrites .md (Quarto left intact).`);
+    return;
+  }
+
   console.log(`🔍 Processing file: ${filePath}`);
 
   // --- 1. Read markdown ---

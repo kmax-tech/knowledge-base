@@ -113,8 +113,12 @@ export async function ensureYamlId(
   if (header.note_id !== noteId) {
     header.note_id = noteId;
 
-    const newHeader = `---\n${yaml.dump(header)}---\n\n`;
-    const newText = newHeader + content.trimStart() + "\n";
+    // Block-preserving write: inject/replace ONLY the note_id line in the raw
+    // frontmatter, leaving every other line byte-for-byte intact. This matters
+    // for .qmd (Quarto) whose frontmatter is richer/order-sensitive (format:,
+    // execute:, nested blocks) and would be mangled by a full yaml.dump reflow.
+    const patchedYaml = upsertYamlField(yamlMatch[1]!, "note_id", noteId);
+    const newText = `---\n${patchedYaml}\n---\n${content}`;
     await fs.writeFile(filePath, newText, "utf8");
   }
 
@@ -122,7 +126,29 @@ export async function ensureYamlId(
 }
 
 /**
- * Walks a directory recursively, yielding Markdown (.md) file paths.
+ * Insert or replace a single top-level scalar field in a raw YAML frontmatter
+ * block, preserving every other line verbatim. The value is always quoted so an
+ * all-digit id can't be re-read as a number (which would look like a missing
+ * string note_id and trigger endless regeneration).
+ */
+function upsertYamlField(rawYaml: string, key: string, value: string): string {
+  const line = `${key}: "${value}"`;
+  const lines = rawYaml.split("\n");
+  const idx = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
+  if (idx >= 0) {
+    lines[idx] = line;
+  } else {
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+/** Source note extensions noteweave indexes: Markdown and Quarto (both are
+ * YAML-frontmatter markdown, so they share the note_id cross-reference graph). */
+const NOTE_EXTENSIONS = [".md", ".qmd"];
+
+/**
+ * Walks a directory recursively, yielding source-note (.md / .qmd) file paths.
  * Supports optional ignore patterns (minimatch style).
  */
 export async function* walkMarkdownFiles(
@@ -144,7 +170,10 @@ export async function* walkMarkdownFiles(
 
     if (entry.isDirectory()) {
       yield* walkMarkdownFiles(fullPath, { rootDir, ignorePatterns });
-    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+    } else if (
+      entry.isFile() &&
+      NOTE_EXTENSIONS.some((ext) => entry.name.endsWith(ext))
+    ) {
       yield fullPath;
     }
   }

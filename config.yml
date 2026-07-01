@@ -13,3 +13,9 @@ ignore:
   - "*.tmp.md"
   - drafts/
   - "**/private/**"
+  # Quarto render artefacts (derived, not source — never index them)
+  - "**/_freeze/**"
+  - "**/.quarto/**"
+  - "**/_output/**"
+  - "**/site_libs/**"
+  - "**/*_files/**"
