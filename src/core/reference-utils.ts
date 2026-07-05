@@ -101,7 +101,7 @@ export function updateReferenceUsages(tree: Root, infoMap: RefInfoMap) {
 
     // Rewrite empty or missing visible title
     if (!firstChild || firstChild.type !== "text" || !firstChild.value.trim()) {
-      node.children = [{ type: "text", value: info.title_short }];
+      node.children = [{ type: "text", value: info.handle }];
     }
   });
 
@@ -138,7 +138,7 @@ export function updateReferenceUsages(tree: Root, infoMap: RefInfoMap) {
         type: "linkReference",
         identifier: id,
         referenceType: "full",
-        children: [{ type: "text", value: info.title_short }],
+        children: [{ type: "text", value: info.handle }],
       });
 
       lastIndex = match.index + full.length;

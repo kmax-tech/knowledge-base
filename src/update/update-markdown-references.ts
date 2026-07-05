@@ -114,7 +114,7 @@ async function buildReferencesSection(
       spread: false,
       children: outgoing.map((r) => {
         const info = infoMap[r.target_id];
-        const title = info?.title_short ?? r.target_id;
+        const title = info?.handle ?? r.target_id;
         const url = info?.url ?? "";
         return {
           type: "listItem" as const,
@@ -149,7 +149,7 @@ async function buildReferencesSection(
       spread: false,
       children: incoming.map((r) => {
         const info = infoMap[r.source_id];
-        const title = info?.title_short ?? r.source_id;
+        const title = info?.handle ?? r.source_id;
         const url = info?.url ?? "";
         return {
           type: "listItem" as const,

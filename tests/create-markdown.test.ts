@@ -40,7 +40,7 @@ test("createMarkdownFile with registerPath=true stores path in DB", async () => 
   const header = yaml.load(match![1]!) as Record<string, unknown>;
   expect(header.note_id).toBe(id);
   expect(header.title).toBe("Test Note");
-  expect(header.title_short).toBe("test-note");
+  expect(header.handle).toBe("test-note");
 
   // DB has path
   const row = await db.get<{ id: string; path: string }>(
@@ -103,7 +103,7 @@ test("reserveId registers ID in DB without creating a file", async () => {
 
   expect(id).toBeTruthy();
   expect(header.title).toBe("Reserved Note");
-  expect(header.title_short).toBe("reserved");
+  expect(header.handle).toBe("reserved");
 
   // DB entry exists with NULL path
   const row = await db.get<{ id: string; path: string | null }>(

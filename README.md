@@ -11,7 +11,7 @@ Built on [remark](https://github.com/remarkjs/remark) for safe AST-based Markdow
    ```markdown
    ---
    title: Slip Box
-   title_short: slip box
+   handle: slip-box
    note_id: YqUqZeJT
    created_at: '2025-11-11T16:52:10.806Z'
    ---
@@ -38,6 +38,15 @@ Built on [remark](https://github.com/remarkjs/remark) for safe AST-based Markdow
    ```
 
    Paths are computed relative to the file containing the reference.
+
+5. **`handle` must be unique** — references also resolve against the
+   `handle` frontmatter alias (named `title_short` before 2026-07; the old
+   field is still read as a fallback), so two notes sharing one alias would make
+   `[alias]` ambiguous. `sync` warns loudly when it finds duplicates, and
+   `update-links` refuses to resolve an ambiguous alias (the error lists the
+   conflicting files) instead of silently picking one. Producers are expected
+   to enforce uniqueness at creation (scrinium does, with deterministic
+   escalation like `walton15` → `walton15-classification`).
 
 ## Usage
 

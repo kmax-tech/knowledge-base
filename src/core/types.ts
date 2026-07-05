@@ -9,7 +9,7 @@ import type {
 export interface DbEntry {
   id: string;
   path: string;
-  title_short?: string | null;
+  handle?: string | null;
 }
 
 export type UpdatesMap = Record<string, string>;
@@ -21,7 +21,7 @@ export interface ProcessOptions {
 // The info we return about each reference
 export interface RefInfo {
   title: string;             // Always present (fallback if needed)
-  title_short: string  // Optional, matches DB exactly
+  handle: string  // Optional, matches DB exactly
   url: string;
 }
 

@@ -105,7 +105,7 @@ See [ex] for more.
   const tree = await generateAstTree(md);
 
   const infoMap: RefInfoMap = {
-    ex: { title: "Example Site", title_short: "Example", url: "./example.md" },
+    ex: { title: "Example Site", handle: "Example", url: "./example.md" },
   };
 
   updateRefs(tree, infoMap);
@@ -127,7 +127,7 @@ Link to [new-ref] here.
   const tree = await generateAstTree(md);
 
   const infoMap: RefInfoMap = {
-    "new-ref": { title: "New Note", title_short: "new note", url: "./new-note.md" },
+    "new-ref": { title: "New Note", handle: "new note", url: "./new-note.md" },
   };
 
   updateRefs(tree, infoMap);
@@ -147,7 +147,7 @@ See [MyNote] here.
   const tree = await generateAstTree(md);
 
   const infoMap: RefInfoMap = {
-    mynote: { title: "My Note Title", title_short: "my note", url: "./my-note.md" },
+    mynote: { title: "My Note Title", handle: "my note", url: "./my-note.md" },
   };
 
   updateRefs(tree, infoMap);
@@ -167,7 +167,7 @@ Known [known-id] and unknown [unknown-id] refs.
   const tree = await generateAstTree(md);
 
   const infoMap: RefInfoMap = {
-    "known-id": { title: "Known", title_short: "known", url: "./known.md" },
+    "known-id": { title: "Known", handle: "known", url: "./known.md" },
   };
 
   updateRefs(tree, infoMap);

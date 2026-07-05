@@ -17,24 +17,24 @@ async function main() {
       case "create": {
         const stdout = args.includes("--stdout");
         const positional = args.filter((a) => !a.startsWith("--"));
-        const [title, titleShort, dir] = positional;
+        const [title, handle, dir] = positional;
         if (!title) {
-          console.error("❌ Usage: tsx src/cli/main.ts create <title> [titleShort] [dir] [--stdout]");
+          console.error("❌ Usage: tsx src/cli/main.ts create <title> [handle] [dir] [--stdout]");
           process.exit(1);
         }
-        await createCommand(db, config, title, titleShort, dir, { stdout });
+        await createCommand(db, config, title, handle, dir, { stdout });
         break;
       }
 
       case "create-id": {
         const stdout = args.includes("--stdout");
         const positional = args.filter((a) => !a.startsWith("--"));
-        const [title, titleShort, dir] = positional;
+        const [title, handle, dir] = positional;
         if (!title) {
-          console.error("❌ Usage: tsx src/cli/main.ts create-id <title> [titleShort] [dir] [--stdout]");
+          console.error("❌ Usage: tsx src/cli/main.ts create-id <title> [handle] [dir] [--stdout]");
           process.exit(1);
         }
-        await createIdOnlyCommand(db, config, title, titleShort, dir, { stdout });
+        await createIdOnlyCommand(db, config, title, handle, dir, { stdout });
         break;
       }
 

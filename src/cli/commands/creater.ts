@@ -10,12 +10,12 @@ export async function createCommand(
   db: Database,
   config: Config,
   title: string,
-  titleShort?: string,
+  handle?: string,
   dir?: string,
   options?: { stdout?: boolean }
 ) {
   const outDir = dir || path.join(config.rootDir, "notes");
-  await createMarkdownFile(db, outDir, title, titleShort, undefined, {
+  await createMarkdownFile(db, outDir, title, handle, undefined, {
     stdout: options?.stdout ?? false,
     registerPath: true,
   });
@@ -28,12 +28,12 @@ export async function createIdOnlyCommand(
   db: Database,
   config: Config,
   title: string,
-  titleShort?: string,
+  handle?: string,
   dir?: string,
   options?: { stdout?: boolean }
 ) {
   const outDir = dir || path.join(config.rootDir, "notes");
-  await createMarkdownFile(db, outDir, title, titleShort, undefined, {
+  await createMarkdownFile(db, outDir, title, handle, undefined, {
     stdout: options?.stdout ?? false,
     registerPath: false,
     includeHeading: true,

@@ -18,12 +18,15 @@ import remarkFrontmatter from "remark-frontmatter";
  * === Interfaces ===
  */
 export interface MarkdownHeader {
-  /** noteweave's own link handle. Distinct from any `id` another tool
+  /** noteweave's own machine id. Distinct from any `id` another tool
    * (e.g. scrinium) may write into the same frontmatter — see ensureYamlId. */
   note_id?: string;
   /** Legacy / foreign id field. Read only for one-time migration; never owned. */
   id?: string;
   title?: string;
+  /** Human-readable alias resolved by [handle] references (e.g. "bar-haim20"). */
+  handle?: string;
+  /** Legacy name of `handle` (renamed 2026-07). Read as fallback; never written. */
   title_short?: string;
   tags?: string[];
   [key: string]: string | string[] | undefined;
@@ -102,11 +105,21 @@ export async function ensureYamlId(
   if (!noteId) {
     noteId = await generateUniqueId(db);
   } else {
-    // Regenerate only on a genuine collision: a *different* file already owns
-    // this note_id. Re-syncing the same file must keep its handle stable.
+    // Regenerate only on a genuine collision: a *different, still existing*
+    // file owns this note_id — then we are looking at a COPY that needs its
+    // own identity. If the recorded owner is gone from disk, the note was
+    // MOVED: keep the id so handle and incoming [refs] stay stable.
     const owner = await idOwnerPath(db, noteId);
     if (owner && path.resolve(owner) !== absPath) {
-      noteId = await generateUniqueId(db);
+      let ownerStillExists = true;
+      try {
+        await fs.access(owner);
+      } catch {
+        ownerStillExists = false;
+      }
+      if (ownerStillExists) {
+        noteId = await generateUniqueId(db);
+      }
     }
   }
 

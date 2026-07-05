@@ -12,7 +12,7 @@ export async function initDb(db: Database): Promise<void> {
       id TEXT PRIMARY KEY,
       path TEXT,
       title TEXT,
-      title_short TEXT
+      handle TEXT
     );
 
     CREATE TABLE IF NOT EXISTS file_links (
@@ -23,6 +23,27 @@ export async function initDb(db: Database): Promise<void> {
       PRIMARY KEY (source_id, target_id)
     );
   `);
+  await migrateTitleShortColumn(db);
+}
+
+/**
+ * One-time schema migration: rename the legacy `title_short` column to
+ * `handle` (renamed 2026-07 — the field never held a short title, but an
+ * author-year alias). Idempotent: no-ops once the column is `handle`.
+ * The old UNIQUE index is dropped; sync recreates it under the new name.
+ */
+async function migrateTitleShortColumn(db: Database): Promise<void> {
+  const columns = await db.all<{ name: string }[]>(
+    "PRAGMA table_info(markdown_files)"
+  );
+  const names = new Set(columns.map((c) => c.name));
+  if (!names.has("title_short") || names.has("handle")) return;
+
+  await db.exec("DROP INDEX IF EXISTS ux_markdown_files_title_short");
+  await db.exec(
+    "ALTER TABLE markdown_files RENAME COLUMN title_short TO handle"
+  );
+  console.log("🔁 DB migrated: markdown_files.title_short → handle");
 }
 
 /**

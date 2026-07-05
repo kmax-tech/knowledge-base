@@ -13,14 +13,14 @@ import { scanAndStoreMarkdownIds } from "../../index/markdown-index.js";
 interface CreateRequest {
   command: "create" | "create-id";
   title: string;
-  titleShort?: string;
+  handle?: string;
   dir?: string;
 }
 
 interface ReserveIdRequest {
   command: "reserve-id";
   title: string;
-  titleShort?: string;
+  handle?: string;
 }
 
 interface PingRequest {
@@ -72,7 +72,7 @@ async function handleRequest(
         db,
         outDir,
         req.title,
-        req.titleShort,
+        req.handle,
         undefined,
         { registerPath: true }
       );
@@ -84,7 +84,7 @@ async function handleRequest(
         db,
         outDir,
         req.title,
-        req.titleShort,
+        req.handle,
         undefined,
         { registerPath: false, includeHeading: true }
       );
@@ -94,7 +94,7 @@ async function handleRequest(
       const { id, header } = await reserveId(
         db,
         req.title,
-        req.titleShort
+        req.handle
       );
       return { ok: true, id, header };
     }

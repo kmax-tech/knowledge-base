@@ -22,12 +22,12 @@ function toSafeFilename(title: string, fallbackId: string): string {
 function buildHeader(
   title: string,
   id: string,
-  titleShort?: string,
+  handle?: string,
   tags?: string[]
 ): Record<string, unknown> {
   return {
     title,
-    title_short: titleShort || title,
+    handle: handle || title,
     note_id: id,
     created_at: new Date().toISOString(),
     tags: tags || [],
@@ -53,14 +53,14 @@ export async function createMarkdownFile(
   db: Database,
   dir: string,
   title: string,
-  titleShort?: string,
+  handle?: string,
   tags?: string[],
   options: CreateOptions = {}
 ): Promise<{ id: string; filePath: string; content: string }> {
   const { stdout = false, registerPath = true, includeHeading = false } = options;
 
   const id = await generateUniqueId(db);
-  const header = buildHeader(title, id, titleShort, tags);
+  const header = buildHeader(title, id, handle, tags);
 
   const filename = toSafeFilename(title, id);
   const filePath = path.join(dir, filename);
@@ -81,21 +81,28 @@ export async function createMarkdownFile(
   const relPath = stdout ? null : path.relative(process.cwd(), filePath);
 
   if (registerPath) {
+    // Upsert on id only (not INSERT OR REPLACE): with the UNIQUE handle
+    // index active, an alias conflict must raise, not silently replace the
+    // other note's row.
     await db.run(
-      `INSERT OR REPLACE INTO markdown_files (id, path, title, title_short)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT INTO markdown_files (id, path, title, handle)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         path = excluded.path,
+         title = excluded.title,
+         handle = excluded.handle`,
       id,
       relPath,
       header.title,
-      header.title_short
+      header.handle
     );
   } else {
     await db.run(
-      `INSERT INTO markdown_files (id, path, title, title_short)
+      `INSERT INTO markdown_files (id, path, title, handle)
        VALUES (?, NULL, ?, ?)`,
       id,
       header.title,
-      header.title_short
+      header.handle
     );
   }
 
@@ -109,18 +116,18 @@ export async function createMarkdownFile(
 export async function reserveId(
   db: Database,
   title: string,
-  titleShort?: string,
+  handle?: string,
   tags?: string[]
 ): Promise<{ id: string; header: Record<string, unknown> }> {
   const id = await generateUniqueId(db);
-  const header = buildHeader(title, id, titleShort, tags);
+  const header = buildHeader(title, id, handle, tags);
 
   const result = await db.run(
-    `INSERT INTO markdown_files (id, path, title, title_short)
+    `INSERT INTO markdown_files (id, path, title, handle)
      VALUES (?, NULL, ?, ?)`,
     id,
     header.title,
-    header.title_short
+    header.handle
   );
 
   if (result.changes === 0) {
