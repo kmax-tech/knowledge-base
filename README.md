@@ -60,6 +60,9 @@ npm run create-id -- "Quick Draft"
 # Scan all Markdown files, assign note_ids where missing, update the database
 npm run sync
 
+# Plan + validate only — report what sync would do, write nothing
+npm run sync -- --dry-run
+
 # Resolve [id] references in a file or directory
 npm run update-links -- ./notes/example.md
 

@@ -1,4 +1,21 @@
 // src/index/markdown-index.ts
+//
+// Sync pipeline in two strictly separated phases:
+//
+//   PLAN   read-only: walk all files, decide every note_id, collect titles
+//          and handles — no file write, no DB write. The complete target
+//          state exists in memory and can be VALIDATED before anything is
+//          touched (duplicate handles abort here when enforcement is on).
+//
+//   APPLY  only for a valid plan: file writes first, then one DB
+//          transaction that mirrors the plan. A crash between the two
+//          leaves only the benign partial state (files carrying ids the DB
+//          does not know yet — the next sync inserts them); the reverse
+//          order would leave rows whose ids no file carries, which would
+//          re-mint identities on the next run.
+//
+// --dry-run runs PLAN + validation and reports what APPLY would do.
+
 import fs from "fs/promises";
 import path from "path";
 import type { Database } from "sqlite";
@@ -6,7 +23,8 @@ import type { Database } from "sqlite";
 import {
   walkMarkdownFiles,
   generateAstTree,
-  ensureYamlId,
+  decideNoteId,
+  writeNoteId,
 } from "../core/markdown-utils.js";
 
 import { findRefs } from "../core/reference-utils.js";
@@ -19,88 +37,287 @@ function asRootDirs(input: string | string[]): string[] {
   return typeof input === "string" ? [input] : input;
 }
 
+/** One file's slice of the sync plan. */
+export interface PlanEntry {
+  /** Absolute file path. */
+  path: string;
+  /** note_id as it will appear in the file (original case). */
+  noteId: string;
+  /** Lowercased id — the DB key. */
+  normId: string;
+  /** True when the file does not carry this id yet and needs a write. */
+  needsIdWrite: boolean;
+  title: string | null;
+  handle: string | null;
+}
+
+export interface SyncPlan {
+  entries: PlanEntry[];
+}
+
+export interface SyncOptions {
+  /** Plan + validate only; report what apply would do, write nothing. */
+  dryRun?: boolean;
+}
+
 /**
- * Runs the full two-pass indexing pipeline across one or more root directories.
+ * Orchestrates plan -> validate -> apply across one or more root directories.
  *
  * Multi-root support: stores ABSOLUTE paths in markdown_files.path so files
  * from different roots remain disambiguated.
+ *
+ * With the UNIQUE handle index active, duplicate handles in the plan abort
+ * BEFORE any file or DB mutation. On a legacy corpus (no index yet) they
+ * are tolerated and reported after apply, exactly as before.
  */
 export async function scanAndStoreMarkdownIds(
   rootDirs: string | string[],
   db: Database,
-  ignorePatterns: string[] = []
+  ignorePatterns: string[] = [],
+  options: SyncOptions = {}
 ): Promise<void> {
   const roots = asRootDirs(rootDirs);
+
+  console.log("Phase 1 -- Planning (read-only)...");
+  const plan = await planIndex(roots, db, ignorePatterns);
+  const planDuplicates = findPlanDuplicateHandles(plan.entries);
+  const enforcing = await handleUniqueIndexExists(db);
+
+  if (planDuplicates.length > 0 && enforcing) {
+    // Strict mode: fail while nothing has been touched yet.
+    const listing = planDuplicates
+      .map((d) => `  "${d.handle}":\n    ${d.paths.join("\n    ")}`)
+      .join("\n");
+    throw new Error(
+      `Duplicate handle aliases in the plan — aborting before any write:\n` +
+        `${listing}\n` +
+        `Fix: keep the original alias on one note, disambiguate the other(s) ` +
+        `in their frontmatter, then re-run sync.`
+    );
+  }
+
+  const idWrites = plan.entries.filter((e) => e.needsIdWrite);
+  const wouldPrune = await countPruneCandidates(db, plan);
+
+  if (options.dryRun) {
+    console.log(`\nDry-run — plan for ${plan.entries.length} note(s):`);
+    console.log(`  note_id injections needed: ${idWrites.length}`);
+    for (const e of idWrites.slice(0, 20)) {
+      console.log(`    - ${e.path} <- ${e.noteId}`);
+    }
+    if (idWrites.length > 20) console.log(`    ... ${idWrites.length - 20} more`);
+    console.log(`  stale DB rows that would be pruned: ${wouldPrune}`);
+    warnDuplicates(planDuplicates);
+    console.log("Nothing was written (dry-run).");
+    return;
+  }
+
+  console.log("Phase 2 -- Applying...");
+  const { missingRefs, duplicates, pruned } = await applyIndex(
+    db,
+    plan,
+    roots,
+    ignorePatterns
+  );
+
+  if (idWrites.length > 0) {
+    console.log(`✍️  Injected note_id into ${idWrites.length} file(s).`);
+  }
+  if (pruned > 0) {
+    console.log(`🧹 Pruned ${pruned} stale row(s) for files no longer present.`);
+  }
+  warnDuplicates(duplicates);
+
+  if (missingRefs.length > 0) {
+    console.log("\nMissing References:");
+    for (const { file, ref } of missingRefs) {
+      console.log(`  - ${file}: "[${ref}]" has no matching markdown ID`);
+    }
+    console.log(`Total missing: ${missingRefs.length}\n`);
+  } else {
+    console.log("No missing references.");
+  }
+
+  console.log("Indexing complete.");
+}
+
+/**
+ * PLAN phase — strictly read-only.
+ *
+ * Walks all roots, decides every note_id (moves keep their identity, copies
+ * and in-plan id collisions get fresh ones — see decideNoteId) and collects
+ * title/handle per file. No file or DB write happens here.
+ */
+export async function planIndex(
+  rootDirs: string | string[],
+  db: Database,
+  ignorePatterns: string[] = []
+): Promise<SyncPlan> {
+  const roots = asRootDirs(rootDirs);
+  const plannedIds = new Set<string>();
+  const entries: PlanEntry[] = [];
+
+  for (const rootDir of roots) {
+    for await (const fullPath of walkMarkdownFiles(rootDir, { ignorePatterns })) {
+      const decision = await decideNoteId(fullPath, db, plannedIds);
+      if (!decision) continue;
+
+      const normId = String(decision.id).toLowerCase();
+      plannedIds.add(normId);
+      entries.push({
+        path: path.resolve(fullPath),
+        noteId: decision.id,
+        normId,
+        needsIdWrite: decision.needsIdWrite,
+        title: decision.header.title || null,
+        // Fallback: notes not yet migrated still carry the legacy
+        // `title_short` field (renamed to `handle` 2026-07).
+        handle: decision.header.handle || decision.header.title_short || null,
+      });
+    }
+  }
+
+  return { entries };
+}
+
+/**
+ * APPLY phase — only called with a validated plan.
+ *
+ * Order matters: file writes first, then one DB transaction that mirrors the
+ * plan (prune stale rows BEFORE the upserts so a dead/renamed file's row
+ * cannot trip the UNIQUE handle index, then upserts, link rebuild, and index
+ * activation once the corpus is clean).
+ *
+ * Side effects: rewrites files that need a note_id; mutates the DB.
+ */
+export async function applyIndex(
+  db: Database,
+  plan: SyncPlan,
+  rootDirs: string | string[],
+  ignorePatterns: string[] = []
+): Promise<{
+  missingRefs: Array<{ file: string; ref: string }>;
+  duplicates: HandleDuplicate[];
+  pruned: number;
+}> {
+  const roots = asRootDirs(rootDirs);
+
+  // 1. Files first: a crash after this point leaves ids the DB does not know
+  //    yet — the self-healing partial state (the next sync inserts them).
+  for (const entry of plan.entries) {
+    if (entry.needsIdWrite) {
+      await writeNoteId(entry.path, entry.noteId);
+    }
+  }
+
+  // 2. DB mirrors the plan, atomically.
   await db.exec("BEGIN TRANSACTION");
-
   try {
-    // Pre-prune rows whose file is gone from disk BEFORE indexing: a moved
-    // note re-enters under its new path with the same note_id/handle, and the
-    // stale old-path row would otherwise trip the UNIQUE handle index mid-pass.
-    const dead = await pruneDeadPaths(db);
-    if (dead > 0) {
-      console.log(`🧹 Pruned ${dead} row(s) whose file no longer exists.`);
+    const planIds = new Set(plan.entries.map((e) => e.normId));
+    const pruned = await pruneStaleRows(db, planIds);
+
+    for (const entry of plan.entries) {
+      // Upsert on id only. Deliberately NOT `INSERT OR REPLACE`: with the
+      // UNIQUE handle index active, REPLACE would silently DELETE the other
+      // note's row on an alias conflict — this form raises instead (the
+      // plan validation should have caught it; this is the double bottom).
+      try {
+        await db.run(
+          `INSERT INTO markdown_files (id, path, title, handle)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             path = excluded.path,
+             title = excluded.title,
+             handle = excluded.handle`,
+          entry.normId,
+          entry.path,
+          entry.title,
+          entry.handle
+        );
+      } catch (err) {
+        throw new Error(
+          `Failed to index ${entry.path}: ${err instanceof Error ? err.message : err}` +
+            ` (a UNIQUE failure on handle means this alias is already taken ` +
+            `by another note — disambiguate it in the frontmatter)`,
+          { cause: err }
+        );
+      }
     }
 
-    console.log("Pass 1 -- Collecting IDs...");
-    const allIds = await indexAllMarkdownFiles(roots, db, ignorePatterns);
-
-    const pruned = await pruneStaleRows(db, new Set(allIds.keys()));
-    if (pruned > 0) {
-      console.log(`🧹 Pruned ${pruned} stale row(s) for files no longer present.`);
-    }
-
-    console.log("Pass 2 -- Resolving references...");
+    const fileIds = new Map(plan.entries.map((e) => [e.normId, e.path]));
     const { missingRefs } = await indexMarkdownReferences(
       roots,
       db,
-      allIds,
+      fileIds,
       ignorePatterns
     );
 
     const duplicates = await findDuplicateHandles(db);
     if (duplicates.length === 0) {
       // Corpus is clean -> activate structural enforcement. From here on a
-      // duplicate handle fails the insert in pass 1 instead of being
+      // duplicate handle aborts the sync in the plan phase instead of being
       // tolerated and warned about.
       await ensureHandleUniqueIndex(db);
     }
 
     await db.exec("COMMIT");
-
-    if (duplicates.length > 0) {
-      console.warn(
-        `\n⚠️ Duplicate handle aliases — [refs] to these are ambiguous ` +
-          `and update-links will refuse them:`
-      );
-      for (const dup of duplicates) {
-        console.warn(`  "${dup.handle}":`);
-        for (const p of dup.paths) console.warn(`    - ${p}`);
-      }
-      console.warn(
-        `Fix: keep the original alias on one note, disambiguate the other(s), ` +
-          `then re-run sync.\n`
-      );
-    }
-
-    if (missingRefs.length > 0) {
-      console.log("\nMissing References:");
-      for (const { file, ref } of missingRefs) {
-        console.log(`  - ${file}: "[${ref}]" has no matching markdown ID`);
-      }
-      console.log(`Total missing: ${missingRefs.length}\n`);
-    } else {
-      console.log("No missing references.");
-    }
-
-    console.log("Indexing complete.");
+    return { missingRefs, duplicates, pruned };
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
   }
 }
 
+/** Group the plan's handles and return those claimed by more than one file. */
+export function findPlanDuplicateHandles(entries: PlanEntry[]): HandleDuplicate[] {
+  const byHandle = new Map<string, string[]>();
+  for (const e of entries) {
+    const alias = e.handle?.trim();
+    if (!alias) continue;
+    if (!byHandle.has(alias)) byHandle.set(alias, []);
+    byHandle.get(alias)!.push(e.path);
+  }
+  return [...byHandle.entries()]
+    .filter(([, paths]) => paths.length > 1)
+    .map(([handle, paths]) => ({ handle, paths: paths.sort() }))
+    .sort((a, b) => a.handle.localeCompare(b.handle));
+}
+
+/** How many DB rows the apply phase would prune for this plan. */
+async function countPruneCandidates(db: Database, plan: SyncPlan): Promise<number> {
+  const planIds = new Set(plan.entries.map((e) => e.normId));
+  const rows = await db.all<{ id: string }[]>(
+    "SELECT id FROM markdown_files WHERE path IS NOT NULL"
+  );
+  return rows.filter((r) => !planIds.has(r.id)).length;
+}
+
+function warnDuplicates(duplicates: HandleDuplicate[]): void {
+  if (duplicates.length === 0) return;
+  console.warn(
+    `\n⚠️ Duplicate handle aliases — [refs] to these are ambiguous ` +
+      `and update-links will refuse them:`
+  );
+  for (const dup of duplicates) {
+    console.warn(`  "${dup.handle}":`);
+    for (const p of dup.paths) console.warn(`    - ${p}`);
+  }
+  console.warn(
+    `Fix: keep the original alias on one note, disambiguate the other(s), ` +
+      `then re-run sync.\n`
+  );
+}
+
 const HANDLE_UNIQUE_INDEX = "ux_markdown_files_handle";
+
+/** True once the partial UNIQUE index on handle exists (enforcement active). */
+export async function handleUniqueIndexExists(db: Database): Promise<boolean> {
+  const existing = await db.get<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+    HANDLE_UNIQUE_INDEX
+  );
+  return Boolean(existing);
+}
 
 /**
  * Create the partial UNIQUE index on handle (idempotent).
@@ -111,11 +328,7 @@ const HANDLE_UNIQUE_INDEX = "ux_markdown_files_handle";
  * index was newly created.
  */
 export async function ensureHandleUniqueIndex(db: Database): Promise<boolean> {
-  const existing = await db.get<{ name: string }>(
-    "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
-    HANDLE_UNIQUE_INDEX
-  );
-  if (existing) return false;
+  if (await handleUniqueIndexExists(db)) return false;
   await db.exec(
     `CREATE UNIQUE INDEX ${HANDLE_UNIQUE_INDEX}
      ON markdown_files(handle)
@@ -128,41 +341,15 @@ export async function ensureHandleUniqueIndex(db: Database): Promise<boolean> {
 }
 
 /**
- * Remove rows whose recorded file no longer exists on disk.
+ * Remove markdown_files rows whose id is not part of the current plan.
  *
- * Runs BEFORE pass 1 (unlike pruneStaleRows, which needs the scan result):
- * a moved note keeps note_id and handle but changes path, so its stale
- * old-path row must be gone before the new path is inserted — otherwise the
- * UNIQUE handle index rejects the insert mid-pass. Rows with a NULL path
- * (pending create-id registrations) are untouched.
- *
- * Returns the number of pruned rows.
- */
-export async function pruneDeadPaths(db: Database): Promise<number> {
-  const rows = await db.all<{ id: string; path: string }[]>(
-    "SELECT id, path FROM markdown_files WHERE path IS NOT NULL"
-  );
-  let pruned = 0;
-  for (const r of rows) {
-    try {
-      await fs.access(r.path);
-    } catch {
-      await db.run("DELETE FROM markdown_files WHERE id = ?", r.id);
-      pruned++;
-    }
-  }
-  return pruned;
-}
-
-/**
- * Remove markdown_files rows whose id was not seen by the current scan.
- *
- * The DB is a derived mirror of the scanned roots: a row for a deleted file —
- * or for a file whose note_id was replaced — must not survive the sync that no
- * longer yields its id; it would otherwise haunt duplicate checks and [ref]
- * resolution indefinitely. Rows with a NULL path are kept: those are pending
- * `create-id` registrations whose file does not exist yet by design.
- * (file_links needs no treatment here; pass 2 rebuilds it from scratch.)
+ * The DB is a derived mirror of the scanned roots: a row for a deleted or
+ * moved-away file — or for a file whose note_id was replaced — must not
+ * survive the sync that no longer yields its id. Runs BEFORE the upserts so
+ * a stale row can never trip the UNIQUE handle index against a live note.
+ * Rows with a NULL path are kept: those are pending `create-id`
+ * registrations whose file does not exist yet by design.
+ * (file_links needs no treatment here; the link rebuild recreates it.)
  *
  * Returns the number of pruned rows.
  */
@@ -189,8 +376,7 @@ export interface HandleDuplicate {
  * Find handle values shared by more than one row in markdown_files.
  *
  * These make [alias] references ambiguous (see assertUnambiguousRefs in
- * reference-db.ts). Note: markdown_files rows are never garbage-collected, so
- * a duplicate can also stem from a stale row of a deleted file.
+ * reference-db.ts).
  */
 export async function findDuplicateHandles(
   db: Database
@@ -210,70 +396,7 @@ export async function findDuplicateHandles(
 }
 
 /**
- * FIRST PASS:
- * - walk all .md files across all root directories
- * - ensure YAML ID exists
- * - collect metadata
- * - write/update markdown_files table (ABSOLUTE paths)
- * - return a map of all IDs (lowercase) → absolute path
- */
-export async function indexAllMarkdownFiles(
-  rootDirs: string | string[],
-  db: Database,
-  ignorePatterns: string[] = []
-): Promise<Map<string, string>> {
-  const roots = asRootDirs(rootDirs);
-  const fileIds = new Map<string, string>();
-
-  for (const rootDir of roots) {
-    for await (const fullPath of walkMarkdownFiles(rootDir, { ignorePatterns })) {
-      const absPath = path.resolve(fullPath);
-
-      // Ensure YAML ID + get metadata
-      const result = await ensureYamlId(fullPath, db);
-      if (!result) continue;
-
-      const { id, header } = result;
-
-      // Normalize ID to lowercase always — coerce to string in case YAML returned a number
-      const normId = String(id).toLowerCase();
-
-      fileIds.set(normId, absPath);
-
-      // Upsert on id only. Deliberately NOT `INSERT OR REPLACE`: with the
-      // UNIQUE handle index active, REPLACE would silently DELETE the
-      // other note's row on an alias conflict — this form raises instead.
-      try {
-        await db.run(
-          `INSERT INTO markdown_files (id, path, title, handle)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             path = excluded.path,
-             title = excluded.title,
-             handle = excluded.handle`,
-          normId,
-          absPath,
-          header.title || null,
-          // Fallback: notes not yet migrated still carry the legacy
-          // `title_short` field (renamed to `handle` 2026-07).
-          header.handle || header.title_short || null
-        );
-      } catch (err) {
-        throw new Error(
-          `Failed to index ${absPath}: ${err instanceof Error ? err.message : err}` +
-            ` (a UNIQUE failure on handle means this alias is already taken ` +
-            `by another note — disambiguate it in the frontmatter)`,
-          { cause: err }
-        );
-      }
-    }
-  }
-
-  return fileIds;
-}
-
-/**
- * SECOND PASS:
+ * Link rebuild (runs inside the apply transaction):
  * - parse each markdown file (AST) across all roots
  * - extract reference-style links
  * - resolve references to known IDs (case-insensitive)

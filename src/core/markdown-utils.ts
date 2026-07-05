@@ -66,21 +66,40 @@ export async function generateUniqueId(db: Database): Promise<string> {
   return id;
 }
 
+/** Result of the read-only id decision for one file (see decideNoteId). */
+export interface NoteIdDecision {
+  id: string;
+  header: MarkdownHeader;
+  /** True when the file does not yet carry this note_id and needs a write. */
+  needsIdWrite: boolean;
+}
+
 /**
- * === Ensure YAML header and unique ID ===
+ * Decide the note_id for a file — READ-ONLY, no side effects.
+ *
+ * Resolution: keep an existing note_id; adopt a legacy `id` only if this
+ * exact file owns it in the DB; regenerate only for a genuine COPY (a
+ * *different, still existing* file owns the id — a MOVED note keeps its id
+ * so handle and incoming [refs] stay stable); mint a fresh id otherwise.
+ *
+ * `plannedIds` carries the normalized ids already claimed in the current
+ * plan: a second file claiming the same id within one run is a copy that
+ * has not been synced yet and gets a fresh identity; minted ids also avoid
+ * this set so two new files cannot collide.
+ *
+ * Returns null for files without frontmatter or with corrupt YAML.
  */
-export async function ensureYamlId(
+export async function decideNoteId(
   filePath: string,
-  db: Database
-): Promise<{ id: string; header: MarkdownHeader } | null> {
+  db: Database,
+  plannedIds?: Set<string>
+): Promise<NoteIdDecision | null> {
   const text = await fs.readFile(filePath, "utf8");
   const yamlMatch = text.match(/^---\n([\s\S]*?)\n---\n?/);
 
   if (!yamlMatch) return null;
 
   let header: MarkdownHeader = {};
-  const content = text.slice(yamlMatch[0].length);
-
   try {
     header = (yaml.load(yamlMatch[1]!) as MarkdownHeader) || {};
   } catch (err) {
@@ -102,9 +121,12 @@ export async function ensureYamlId(
     }
   }
 
-  if (!noteId) {
-    noteId = await generateUniqueId(db);
-  } else {
+  if (noteId && plannedIds?.has(noteId.toLowerCase())) {
+    // Another file in THIS plan already claims the id: an unsynced copy.
+    noteId = undefined;
+  }
+
+  if (noteId) {
     // Regenerate only on a genuine collision: a *different, still existing*
     // file owns this note_id — then we are looking at a COPY that needs its
     // own identity. If the recorded owner is gone from disk, the note was
@@ -118,24 +140,60 @@ export async function ensureYamlId(
         ownerStillExists = false;
       }
       if (ownerStillExists) {
-        noteId = await generateUniqueId(db);
+        noteId = undefined;
       }
     }
   }
 
-  if (header.note_id !== noteId) {
-    header.note_id = noteId;
-
-    // Block-preserving write: inject/replace ONLY the note_id line in the raw
-    // frontmatter, leaving every other line byte-for-byte intact. This matters
-    // for .qmd (Quarto) whose frontmatter is richer/order-sensitive (format:,
-    // execute:, nested blocks) and would be mangled by a full yaml.dump reflow.
-    const patchedYaml = upsertYamlField(yamlMatch[1]!, "note_id", noteId);
-    const newText = `---\n${patchedYaml}\n---\n${content}`;
-    await fs.writeFile(filePath, newText, "utf8");
+  if (!noteId) {
+    do {
+      noteId = await generateUniqueId(db);
+    } while (plannedIds?.has(noteId.toLowerCase()));
   }
 
-  return { id: noteId, header };
+  return { id: noteId, header, needsIdWrite: header.note_id !== noteId };
+}
+
+/**
+ * Write `noteId` into the file's frontmatter (the isolated side effect).
+ *
+ * Block-preserving: injects/replaces ONLY the note_id line in the raw
+ * frontmatter, leaving every other line byte-for-byte intact. This matters
+ * for .qmd (Quarto) whose frontmatter is richer/order-sensitive (format:,
+ * execute:, nested blocks) and would be mangled by a full yaml.dump reflow.
+ *
+ * Side effects: rewrites the file at `filePath`.
+ */
+export async function writeNoteId(filePath: string, noteId: string): Promise<void> {
+  const text = await fs.readFile(filePath, "utf8");
+  const yamlMatch = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (!yamlMatch) {
+    throw new Error(`writeNoteId: no frontmatter in ${filePath}`);
+  }
+  const content = text.slice(yamlMatch[0].length);
+  const patchedYaml = upsertYamlField(yamlMatch[1]!, "note_id", noteId);
+  await fs.writeFile(filePath, `---\n${patchedYaml}\n---\n${content}`, "utf8");
+}
+
+/**
+ * === Ensure YAML header and unique ID ===
+ *
+ * Composition of decideNoteId + writeNoteId for callers that want the
+ * immediate read-decide-write behavior (tests, one-off tools). The sync
+ * pipeline uses the two phases separately (plan first, write only after the
+ * whole plan validated) — see planIndex/applyIndex in markdown-index.ts.
+ */
+export async function ensureYamlId(
+  filePath: string,
+  db: Database
+): Promise<{ id: string; header: MarkdownHeader } | null> {
+  const decision = await decideNoteId(filePath, db);
+  if (!decision) return null;
+  if (decision.needsIdWrite) {
+    await writeNoteId(filePath, decision.id);
+    decision.header.note_id = decision.id;
+  }
+  return { id: decision.id, header: decision.header };
 }
 
 /**

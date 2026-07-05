@@ -39,7 +39,8 @@ async function main() {
       }
 
       case "sync": {
-        await syncCommand(db, config);
+        const dryRun = args.includes("--dry-run");
+        await syncCommand(db, config, { dryRun });
         break;
       }
 
@@ -70,7 +71,7 @@ Usage:
 Commands:
   create <title> [short] [dir]   Create a markdown file + register path in DB
   create-id <title> [short] [dir] Create markdown file + register only ID (path later)
-  sync                           Scan and sync markdown files with the database
+  sync [--dry-run]               Scan and sync markdown files with the database (--dry-run: plan + validate only)
   update-links <file-or-dir>     Update internal [id] links in Markdown files
   server [socket-path]           Start Unix socket server (default: /tmp/noteweave.sock)
 
