@@ -10,7 +10,7 @@ import type { RefInfoMap } from "./types.js";
  *
  * Matches both:
  *   - markdown_files.id
- *   - markdown_files.title_short
+ *   - markdown_files.handle
  * case-insensitive.
  *
  * Returns a dictionary:
@@ -32,20 +32,62 @@ export async function getInfoForRefs(
 
   if (referenceIds.length === 0) {
     rows = await db.all<DbEntry[]>(
-      "SELECT id, path, title_short FROM markdown_files"
+      "SELECT id, path, handle FROM markdown_files"
     );
   } else {
     const placeholders = idsExact.map(() => "?").join(",");
     const query = `
-      SELECT id, path, title_short
+      SELECT id, path, handle
       FROM markdown_files
       WHERE id IN (${placeholders})
-         OR title_short IN (${placeholders})
+         OR handle IN (${placeholders})
     `;
     rows = await db.all<DbEntry[]>(query, [...idsExact, ...idsExact]);
   }
 
+  // Refuse to guess: a requested ref whose handle is shared by several
+  // notes would silently resolve to whichever row the DB returned first.
+  assertUnambiguousRefs(rows, idsExact);
+
   return rowsToRefInfoMap(rows, currentFileDir);
+}
+
+/**
+ * Throws if any requested identifier matches a handle that is used by
+ * more than one indexed note (distinct paths). The uniqueness invariant is
+ * normally enforced at note creation (scrinium) and reported by `sync`; this
+ * is the last line of defense so an ambiguous [alias] never silently links
+ * to an arbitrary note.
+ */
+function assertUnambiguousRefs(rows: DbEntry[], requestedIds: string[]): void {
+  if (requestedIds.length === 0) return;
+
+  const pathsByHandle = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const alias = row.handle?.trim();
+    if (!alias || !row.path) continue;
+    if (!pathsByHandle.has(alias)) pathsByHandle.set(alias, new Set());
+    pathsByHandle.get(alias)!.add(path.resolve(row.path));
+  }
+
+  const conflicts: string[] = [];
+  for (const ref of new Set(requestedIds)) {
+    const paths = pathsByHandle.get(ref);
+    if (paths && paths.size > 1) {
+      conflicts.push(
+        `  [${ref}] matches ${paths.size} notes:\n    ${[...paths].sort().join("\n    ")}`
+      );
+    }
+  }
+
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Ambiguous reference(s) — handle is not unique, refusing to guess:\n` +
+        `${conflicts.join("\n")}\n` +
+        `Fix: keep the original alias on one note, disambiguate the other(s) ` +
+        `in their frontmatter, then re-run sync.`
+    );
+  }
 }
 
 /**
@@ -77,24 +119,24 @@ function rowsToRefInfoMap(rows: DbEntry[], currentFileDir: string): RefInfoMap {
     const baseName = path.basename(row.path, path.extname(row.path));
     const fileTitle = baseName.replace(/[-_]+/g, " ").trim();
 
-    const title = row.title_short?.trim() || fileTitle || refId;
+    const title = row.handle?.trim() || fileTitle || refId;
 
-    // title_short is now guaranteed to be a string too
-    const title_short = row.title_short?.trim() || title;
+    // handle is now guaranteed to be a string too
+    const handle = row.handle?.trim() || title;
 
     infoMap[refId] = {
       title,
-      title_short,
+      handle,
       url: relPath,
     };
 
-    // Also support referencing by title_short
-    if (row.title_short) {
-      const shortRef = row.title_short.trim();
+    // Also support referencing by handle
+    if (row.handle) {
+      const shortRef = row.handle.trim();
       if (!infoMap[shortRef]) {
         infoMap[shortRef] = {
           title,
-          title_short,
+          handle,
           url: relPath,
         };
       }
