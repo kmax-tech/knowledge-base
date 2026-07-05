@@ -87,3 +87,41 @@ test("two unsynced files sharing a note_id get distinct identities", async () =>
   expect(rows.length).toBe(2);
   expect(rows[0]!.id).not.toBe(rows[1]!.id);
 });
+
+test("a handle reassigned between files syncs despite transient conflicts", async () => {
+  // b.md owns "wander19"; later a NEW file a.md claims it while b.md moves
+  // to a fresh alias. The final state is valid, but naive row-by-row upserts
+  // hit the UNIQUE index (a.md is inserted before b.md's row is updated).
+  const b = await writeNote("b.md", "wander19");
+  const db = await getDbConnection(dbPath);
+  await scanAndStoreMarkdownIds(tmpDir, db, []); // index active
+
+  let content = await fs.readFile(b, "utf8");
+  await fs.writeFile(b, content.replace("handle: wander19", "handle: wander19-old"), "utf8");
+  await writeNote("a.md", "wander19");
+
+  await scanAndStoreMarkdownIds(tmpDir, db, []);
+
+  const rows = await db.all<{ handle: string; path: string }[]>(
+    "SELECT handle, path FROM markdown_files ORDER BY handle"
+  );
+  expect(rows.map((r) => r.handle)).toEqual(["wander19", "wander19-old"]);
+});
+
+test("swapping two handles between files syncs cleanly", async () => {
+  const a = await writeNote("a.md", "swap-x");
+  const b = await writeNote("b.md", "swap-y");
+  const db = await getDbConnection(dbPath);
+  await scanAndStoreMarkdownIds(tmpDir, db, []);
+
+  const [ca, cb] = await Promise.all([fs.readFile(a, "utf8"), fs.readFile(b, "utf8")]);
+  await fs.writeFile(a, ca.replace("handle: swap-x", "handle: swap-y"), "utf8");
+  await fs.writeFile(b, cb.replace("handle: swap-y", "handle: swap-x"), "utf8");
+
+  await scanAndStoreMarkdownIds(tmpDir, db, []);
+
+  const rowA = await db.get<{ handle: string }>(
+    "SELECT handle FROM markdown_files WHERE path = ?", path.resolve(a)
+  );
+  expect(rowA?.handle).toBe("swap-y");
+});

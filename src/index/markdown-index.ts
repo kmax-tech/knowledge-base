@@ -81,6 +81,7 @@ export async function scanAndStoreMarkdownIds(
   console.log("Phase 1 -- Planning (read-only)...");
   const plan = await planIndex(roots, db, ignorePatterns);
   const planDuplicates = findPlanDuplicateHandles(plan.entries);
+  planDuplicates.push(...(await findReservedHandleConflicts(db, plan)));
   const enforcing = await handleUniqueIndexExists(db);
 
   if (planDuplicates.length > 0 && enforcing) {
@@ -216,6 +217,18 @@ export async function applyIndex(
     const planIds = new Set(plan.entries.map((e) => e.normId));
     const pruned = await pruneStaleRows(db, planIds);
 
+    // The plan is valid as a FINAL state, but upserting row by row can pass
+    // through invalid intermediate states: note A takes the handle that
+    // note B's not-yet-updated row still holds (e.g. after a handle was
+    // reassigned between two files). Clearing the handles of all surviving
+    // rows first makes every intermediate state conflict-free — the partial
+    // UNIQUE index ignores NULL, and the upserts below set the final values.
+    // (A crash here leaves NULL handles; the next sync rewrites them — the
+    // usual self-healing derived state.)
+    await db.run(
+      "UPDATE markdown_files SET handle = NULL WHERE path IS NOT NULL"
+    );
+
     for (const entry of plan.entries) {
       // Upsert on id only. Deliberately NOT `INSERT OR REPLACE`: with the
       // UNIQUE handle index active, REPLACE would silently DELETE the other
@@ -281,6 +294,37 @@ export function findPlanDuplicateHandles(entries: PlanEntry[]): HandleDuplicate[
     .filter(([, paths]) => paths.length > 1)
     .map(([handle, paths]) => ({ handle, paths: paths.sort() }))
     .sort((a, b) => a.handle.localeCompare(b.handle));
+}
+
+/**
+ * Handles claimed by the plan that are already held by path-NULL rows
+ * (pending `create-id` reservations). Those rows survive pruning by design,
+ * so a colliding plan entry would hit the UNIQUE index during apply — the
+ * plan validation must see them too.
+ */
+async function findReservedHandleConflicts(
+  db: Database,
+  plan: SyncPlan
+): Promise<HandleDuplicate[]> {
+  const reserved = await db.all<{ id: string; handle: string }[]>(
+    "SELECT id, handle FROM markdown_files " +
+      "WHERE path IS NULL AND handle IS NOT NULL AND TRIM(handle) != ''"
+  );
+  if (reserved.length === 0) return [];
+  const byHandle = new Map(reserved.map((r) => [r.handle.trim(), r.id]));
+  const conflicts: HandleDuplicate[] = [];
+  for (const e of plan.entries) {
+    const alias = e.handle?.trim();
+    if (!alias) continue;
+    const reservedId = byHandle.get(alias);
+    if (reservedId) {
+      conflicts.push({
+        handle: alias,
+        paths: [e.path, `(create-id reservation: ${reservedId})`],
+      });
+    }
+  }
+  return conflicts;
 }
 
 /** How many DB rows the apply phase would prune for this plan. */
