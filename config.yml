@@ -5,6 +5,12 @@ DB_PATH: /Users/max/projects/noteweave/markdown_ids.db
 ignore:
   - node_modules
   - .git
+  # noteweave's own test artefacts — indexing them injects note_ids into
+  # fixtures and leaks throwaway aliases (dup15, ...) into the real DB
+  - "**/tests/tmp/**"
+  - "**/tests/fixtures/**"
+  # note templates (placeholder frontmatter, no real handle)
+  - "**/_template*"
   - "**/library/pdfs/**"
   - "**/_pdf-archive-pre-migration/**"
   - "**/.venv/**"
