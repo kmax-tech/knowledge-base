@@ -32,12 +32,16 @@ const TRANSLITERATIONS: ReadonlyArray<[RegExp, string]> = [
  * Derive a grammar-conforming handle from free text (title, filename stem).
  *
  * Pipeline: umlaut digraphs → NFKD ASCII fold → lowercase → non-[a-z0-9-]
- * to "-" → collapse runs → trim hyphens → cap at HANDLE_MAX_LENGTH (cut at
- * a hyphen boundary where possible, never ending on a hyphen).
+ * to "-" → collapse runs → trim hyphens → cap at `maxLength` (cut at a
+ * hyphen boundary where possible, never ending on a hyphen). Pass Infinity
+ * to analyze a stem's full shape before deciding where to cut.
  *
  * Returns "" when nothing survives (caller decides the fallback).
  */
-export function slugifyHandle(text: string): string {
+export function slugifyHandle(
+  text: string,
+  maxLength: number = HANDLE_MAX_LENGTH
+): string {
   let s = text;
   for (const [pattern, replacement] of TRANSLITERATIONS) {
     s = s.replace(pattern, replacement);
@@ -50,9 +54,9 @@ export function slugifyHandle(text: string): string {
     .replace(/[^a-z0-9-]+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
-  if (s.length > HANDLE_MAX_LENGTH) {
-    const cut = s.lastIndexOf("-", HANDLE_MAX_LENGTH);
-    s = cut >= 2 ? s.slice(0, cut) : s.slice(0, HANDLE_MAX_LENGTH);
+  if (s.length > maxLength) {
+    const cut = s.lastIndexOf("-", maxLength);
+    s = cut >= 2 ? s.slice(0, cut) : s.slice(0, maxLength);
     s = s.replace(/-$/, "");
   }
   return s;

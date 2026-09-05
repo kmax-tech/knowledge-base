@@ -21,6 +21,11 @@ ignore:
   - "*.tmp.md"
   - drafts/
   - "**/private/**"
+  # generated mirror of the lecture export (source: scrinium export_lectures)
+  - "**/resources/webis/webis-lecturenotes/**"
+  # tool-consumed config, not a note: frontmatter here would leak into the
+  # Claude Code context as noise
+  - "**/CLAUDE.md"
   # Quarto render artefacts (derived, not source — never index them)
   - "**/_freeze/**"
   - "**/.quarto/**"

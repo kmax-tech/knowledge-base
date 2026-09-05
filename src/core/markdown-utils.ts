@@ -69,6 +69,22 @@ export async function generateUniqueId(db: Database): Promise<string> {
   return id;
 }
 
+/**
+ * Read a file's frontmatter header. Returns `{}` for a file without a
+ * (mapping-shaped) frontmatter block and `null` for corrupt YAML —
+ * "no header yet" is workable, "broken header" is not ours to touch.
+ */
+export async function readFrontmatterHeader(
+  filePath: string
+): Promise<MarkdownHeader | null> {
+  const text = await fs.readFile(filePath, "utf8");
+  try {
+    return parseFrontmatter(text)?.header ?? {};
+  } catch {
+    return null;
+  }
+}
+
 /** Result of the read-only id decision for one file (see decideNoteId). */
 export interface NoteIdDecision {
   id: string;
