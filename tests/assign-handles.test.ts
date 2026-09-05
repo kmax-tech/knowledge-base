@@ -86,6 +86,15 @@ test("two plans propose identically (determinism)", async () => {
   expect(second.proposals).toEqual(first.proposals);
 });
 
+test("embedded git repos are foreign territory and never walked", async () => {
+  await write("vendored/README.md");
+  await fs.mkdir(path.join(tmpDir, "vendored/.git"), { recursive: true });
+  await write("own/note.md");
+  const report = await planAssignHandles([tmpDir], []);
+  const paths = report.proposals.map((p) => path.relative(tmpDir, p.path));
+  expect(paths).toEqual(["own/note.md"]);
+});
+
 test("apply writes frontmatter and a re-plan proposes nothing (idempotency)", async () => {
   const file = await write("umlaut-über-note.md", "# Body\n");
   const report = await planAssignHandles([tmpDir], []);

@@ -105,8 +105,10 @@ npm run pick -- --list            # raw candidates, for editor integrations
    all three read the same candidate query (see `docs/handle-standard.md`).
    A ref to a note you have not written yet is fine: it stays a loud finding
    until the note exists.
-2. After a writing session run **`lib weave`** (= `sync` + `update-links`
-   over `~/work`): refs become relative links plus a References section.
+2. After a writing session run **`lib weave`** (= `assign-handles` + `sync`
+   + `update-links` over `~/work`): new notes get their handle and note_id,
+   refs become relative links plus a References section. Producers write
+   neither id nor handle — weave canonicalizes.
 3. `lib doctor` (accessio) guards the rest: DB freshness, handle grammar,
    dangling wikilinks.
 

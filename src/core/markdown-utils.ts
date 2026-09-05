@@ -321,6 +321,18 @@ export async function* walkMarkdownFiles(
       continue;
 
     if (entry.isDirectory()) {
+      // An embedded git repo (submodule, vendored mirror) is foreign
+      // territory, not note space — stamping frontmatter there dirties
+      // someone else's working tree. The walk ROOT may be a repo itself;
+      // only nested repos are skipped.
+      if (relPath !== "") {
+        try {
+          await fs.stat(path.join(fullPath, ".git"));
+          continue;
+        } catch {
+          /* no .git: an ordinary directory */
+        }
+      }
       yield* walkMarkdownFiles(fullPath, { rootDir, ignorePatterns });
     } else if (
       entry.isFile() &&
