@@ -260,8 +260,15 @@ export async function updateMarkdownFile(
     return;
   }
 
+  // getInfoForRefs keys every note by id AND handle; writing definitions for
+  // the unused twin key would litter every linked file with an
+  // `[abc12xyz]: ...` line nobody references.
+  const usedInfo = Object.fromEntries(
+    Object.entries(infoMap).filter(([key]) => refIds.includes(key))
+  );
+
   // --- 6. Apply AST transformations ---
-  updateRefs(tree, infoMap);
+  updateRefs(tree, usedInfo);
 
   // --- 7. Append visible References section ---
   const refSection = await buildReferencesSection(filePath, dbPath, tree);

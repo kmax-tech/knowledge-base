@@ -1,6 +1,7 @@
 #!/usr/bin/env tsx
 import { createCommand, createIdOnlyCommand } from "./commands/creater.js";
 import { assignHandlesCommand } from "./commands/assigner.js";
+import { pickCommand } from "./commands/picker.js";
 import { updateLinksCommand } from "./commands/linker.js";
 import { syncCommand } from "./commands/indexer.js";
 import { serverCommand } from "./commands/server.js";
@@ -45,6 +46,11 @@ async function main() {
         break;
       }
 
+      case "pick": {
+        await pickCommand(db, { list: args.includes("--list") });
+        break;
+      }
+
       case "assign-handles": {
         await assignHandlesCommand(config, {
           apply: args.includes("--apply"),
@@ -85,6 +91,7 @@ Commands:
   create-id <title> [short] [dir] Create markdown file + register only ID (path later)
   sync [--dry-run]               Scan and sync markdown files with the database (--dry-run: plan + validate only)
   assign-handles [--apply]       Propose handles for notes without one (frontmatter only; --verbose: full list)
+  pick [--list]                  Fuzzy-pick a handle -> [[handle]] to stdout + clipboard (--list: raw candidates)
   update-links <file-or-dir>     Update internal [id] links in Markdown files
   server [socket-path]           Start Unix socket server (default: /tmp/noteweave.sock)
 
