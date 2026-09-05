@@ -1,6 +1,8 @@
+# One root: the second brain. The noteweave repo itself is deliberately NOT
+# indexed — its demo notes would compete for handles in the production
+# UNIQUE index.
 ROOT_DIRS:
   - /Users/max/work
-  - /Users/max/projects/armarium/noteweave
 DB_PATH: /Users/max/projects/armarium/noteweave/markdown_ids.db
 ignore:
   - node_modules
