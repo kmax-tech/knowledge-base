@@ -3,3 +3,6 @@ dist/
 .DS_Store
 *.db
 tests/tmp/
+.claude/
+__pycache__/
+.pytest_cache/
