@@ -27,6 +27,19 @@ Built on [remark](https://github.com/remarkjs/remark) for safe AST-based Markdow
    See also [slip-box] for the original method.
    ```
 
+   Obsidian-style wikilinks are accepted as an **input dialect** and normalized
+   to the same standard output:
+
+   ```markdown
+   See also [[slip-box]] for the original method.
+   ```
+
+   Only the bare `[[handle]]` form is supported. Because `[[…]]` carries
+   unambiguous link intent (unlike `[x]`, which may be prose), the rules are
+   stricter: an alias/section form (`[[x|alias]]`, `[[x#section]]`) or a
+   `[[handle]]` that resolves to no indexed note makes `update-links` fail
+   loudly instead of skipping it.
+
 3. **`sync`** indexes all notes and their IDs into a SQLite database.
 
 4. **`update-links`** resolves references — looks up each `[id]` in the database and appends the correct definition:

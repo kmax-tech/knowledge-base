@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A CLI tool for managing cross-references between Markdown notes. Notes get a unique handle in YAML frontmatter (`note_id`), and the tool resolves `[id]` references into proper Markdown links with correct relative paths. Built on remark (AST-based Markdown transforms) and SQLite.
 
-The frontmatter key is **`note_id`, not `id`**, deliberately: other tools in the wider library stack (scrinium, library-utils) write their own `id` into the same notes. noteweave owns `note_id` exclusively and never adopts or overwrites a foreign `id`. The SQLite column is still named `id` internally — only the on-disk frontmatter key differs.
+The frontmatter key is **`note_id`, not `id`**, deliberately: other tools in the wider library stack (scrinium, accessio) write their own `id` into the same notes. noteweave owns `note_id` exclusively and never adopts or overwrites a foreign `id`. The SQLite column is still named `id` internally — only the on-disk frontmatter key differs.
 
 ## Commands
 

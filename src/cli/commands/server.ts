@@ -32,6 +32,7 @@ type Request = CreateRequest | ReserveIdRequest | PingRequest;
 interface CreateResponse {
   ok: true;
   id: string;
+  filePath: string;
   content: string;
 }
 
@@ -68,7 +69,7 @@ async function handleRequest(
     }
     case "create": {
       const outDir = req.dir || path.join(rootDir, "notes");
-      const { id, content } = await createMarkdownFile(
+      const { id, filePath, content } = await createMarkdownFile(
         db,
         outDir,
         req.title,
@@ -76,11 +77,11 @@ async function handleRequest(
         undefined,
         { registerPath: true }
       );
-      return { ok: true, id, content };
+      return { ok: true, id, filePath, content };
     }
     case "create-id": {
       const outDir = req.dir || path.join(rootDir, "notes");
-      const { id, content } = await createMarkdownFile(
+      const { id, filePath, content } = await createMarkdownFile(
         db,
         outDir,
         req.title,
@@ -88,7 +89,7 @@ async function handleRequest(
         undefined,
         { registerPath: false, includeHeading: true }
       );
-      return { ok: true, id, content };
+      return { ok: true, id, filePath, content };
     }
     case "reserve-id": {
       const { id, header } = await reserveId(

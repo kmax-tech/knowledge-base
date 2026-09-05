@@ -33,6 +33,9 @@ export interface RefUsage {
   ref: string;
   title: string | null;
   node: Node;
+  /** Where the reference came from. Wikilinks get stricter resolution
+   * semantics (unresolvable → error) than shorthand, which may be prose. */
+  kind: "linkReference" | "shorthand" | "wikilink";
 }
 
 export interface RefDefinition {
@@ -45,4 +48,8 @@ export interface RefDefinition {
 export interface RefResult {
   usages: RefUsage[];
   definitions: RefDefinition[];
+  /** Raw `[[...]]` occurrences whose inner text is not a bare handle
+   * (aliases `[[x|y]]`, sections `[[x#y]]`, empty `[[ ]]`, …). Callers are
+   * expected to fail loudly on these instead of half-resolving them. */
+  malformedWikilinks: string[];
 }

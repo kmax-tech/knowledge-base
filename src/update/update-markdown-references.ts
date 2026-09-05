@@ -213,7 +213,18 @@ export async function updateMarkdownFile(
   removeReferencesSection(tree);
 
   // --- 4. Extract reference usages from AST ---
-  const { usages } = findRefs(tree);
+  const { usages, malformedWikilinks } = findRefs(tree);
+
+  // Wikilinks carry unambiguous link intent, so anything but the bare
+  // [[handle]] form is an authoring error — refuse instead of half-resolving.
+  if (malformedWikilinks.length > 0) {
+    throw new Error(
+      `Malformed wikilink(s) in ${filePath} — only the bare [[handle]] form ` +
+        `is supported (no |alias, no #section):\n  ` +
+        malformedWikilinks.join("\n  ")
+    );
+  }
+
   const refIds = [...new Set(usages.map((u) => u.ref))];
 
   if (refIds.length === 0) {
@@ -224,6 +235,25 @@ export async function updateMarkdownFile(
   // --- 5. Resolve all ref info in one DB query ---
   const currentFileDir = path.dirname(filePath);
   const infoMap = await getInfoForRefs(dbPath, refIds, currentFileDir);
+
+  // Same reasoning: an unresolvable [[x]] is a typo or an unsynced note, never
+  // prose. Shorthand [x] may legitimately be plain text, so only wikilinks
+  // fail here.
+  const unresolvedWikilinks = [
+    ...new Set(
+      usages
+        .filter((u) => u.kind === "wikilink" && !infoMap[u.ref])
+        .map((u) => u.ref)
+    ),
+  ];
+  if (unresolvedWikilinks.length > 0) {
+    throw new Error(
+      `Unresolved wikilink(s) in ${filePath} — no indexed note has this ` +
+        `handle or id:\n  ` +
+        unresolvedWikilinks.map((r) => `[[${r}]]`).join("\n  ") +
+        `\nRun sync first, or fix the handle.`
+    );
+  }
 
   if (Object.keys(infoMap).length === 0) {
     console.warn(`⚠️ No matching DB entries for any refs in ${filePath}`);

@@ -24,11 +24,66 @@ function extractReferenceTitle(lr: LinkReference): string | null {
 }
 
 /**
+ * === Scanning raw text for reference syntax ===
+ *
+ * One combined pass over a text node's value. The wikilink alternative comes
+ * first so `[[x]]` is consumed as a whole — otherwise the shorthand pattern
+ * would match the inner `[x]` and leave the outer brackets behind, mangling
+ * the output to `[[X][x]]`.
+ */
+const TEXT_REF_RE = /\[\[([^\][]*)\]\]|\[([A-Za-z0-9_-]+)\]/g;
+
+// Only the bare form is supported: no `[[x|alias]]`, no `[[x#section]]`.
+const BARE_HANDLE_RE = /^[A-Za-z0-9_-]+$/;
+
+interface TextRefToken {
+  start: number;
+  end: number;
+  ref: string; // normalized lowercase
+  kind: "wikilink" | "shorthand";
+}
+
+function scanTextRefs(raw: string): {
+  tokens: TextRefToken[];
+  malformed: string[];
+} {
+  const tokens: TextRefToken[] = [];
+  const malformed: string[] = [];
+
+  for (const m of raw.matchAll(TEXT_REF_RE)) {
+    const [full, wikiInner, shorthand] = m;
+
+    if (wikiInner !== undefined) {
+      if (!BARE_HANDLE_RE.test(wikiInner)) {
+        malformed.push(full);
+        continue;
+      }
+      tokens.push({
+        start: m.index!,
+        end: m.index! + full.length,
+        ref: wikiInner.toLowerCase(),
+        kind: "wikilink",
+      });
+    } else if (shorthand !== undefined) {
+      tokens.push({
+        start: m.index!,
+        end: m.index! + full.length,
+        ref: shorthand.toLowerCase(),
+        kind: "shorthand",
+      });
+    }
+  }
+
+  return { tokens, malformed };
+}
+
+/**
  * === Find all references in the AST ===
  */
 export function findRefs(tree: Root): RefResult {
   const usages: RefUsage[] = [];
   const definitions: RefDefinition[] = [];
+  const malformedWikilinks: string[] = [];
 
   visit(tree, (node) => {
     // Skip code, inlineCode, html, and <link>
@@ -61,28 +116,28 @@ export function findRefs(tree: Root): RefResult {
         ref: lr.identifier.toLowerCase(),
         title: extractReferenceTitle(lr),
         node,
+        kind: "linkReference",
       });
     }
 
-    // === Shorthand references inside text: [Example-ID]
+    // === Shorthand [Example-ID] and wikilinks [[Example-ID]] inside text
     if (node.type === "text") {
       const textNode = node as Text;
-      const regex = /\[([A-Za-z0-9_-]+)\]/g;
+      const { tokens, malformed } = scanTextRefs(textNode.value);
+      malformedWikilinks.push(...malformed);
 
-      for (const m of textNode.value.matchAll(regex)) {
-        const rawId = m[1];
-        if (!rawId) continue;
-
+      for (const t of tokens) {
         usages.push({
-          ref: rawId.toLowerCase(), // normalize
+          ref: t.ref, // already normalized
           title: null,
           node,
+          kind: t.kind,
         });
       }
     }
   });
 
-  return { usages, definitions };
+  return { usages, definitions, malformedWikilinks };
 }
 
 /**
@@ -92,56 +147,77 @@ export function updateReferenceUsages(tree: Root, infoMap: RefInfoMap) {
   //
   // A) Update existing <linkReference> nodes
   //
-  visit(tree, "linkReference", (node: LinkReference) => {
-    const ref = node.identifier.toLowerCase();
-    const info = infoMap[ref];
-    if (!info) return;
+  visit(
+    tree,
+    "linkReference",
+    (node: LinkReference, index, parent: Parents | undefined) => {
+      const ref = node.identifier.toLowerCase();
+      const info = infoMap[ref];
+      if (!info) return;
 
-    const firstChild = node.children?.[0];
+      const firstChild = node.children?.[0];
 
-    // Rewrite empty or missing visible title
-    if (!firstChild || firstChild.type !== "text" || !firstChild.value.trim()) {
-      node.children = [{ type: "text", value: info.handle }];
+      // Rewrite empty or missing visible title
+      if (!firstChild || firstChild.type !== "text" || !firstChild.value.trim()) {
+        node.children = [{ type: "text", value: info.handle }];
+      }
+
+      // A file can contain `[[x]]` while a definition for x already exists
+      // (wikilink re-added after an earlier update-links run). remark then
+      // parses the inner [x] as a shortcut linkReference and leaves the outer
+      // brackets as literal text — strip them, or the output reads [[X][x]].
+      if (
+        node.referenceType === "shortcut" &&
+        parent &&
+        typeof index === "number"
+      ) {
+        const prev = parent.children[index - 1];
+        const next = parent.children[index + 1];
+        if (
+          prev?.type === "text" &&
+          next?.type === "text" &&
+          prev.value.endsWith("[") &&
+          next.value.startsWith("]")
+        ) {
+          prev.value = prev.value.slice(0, -1);
+          next.value = next.value.slice(1);
+        }
+      }
     }
-  });
+  );
 
   //
-  // B) Convert shorthand "[id]" inside text nodes
+  // B) Convert shorthand "[id]" and wikilinks "[[id]]" inside text nodes
   //
   visit(tree, "text", (node: Text, index, parent: Parents | undefined) => {
     if (!parent || typeof index !== "number") return;
 
     const raw = node.value;
-    const regex = /\[([A-Za-z0-9_-]+)\]/g;
+    const { tokens } = scanTextRefs(raw);
 
     const pieces: RootContent[] = [];
     let lastIndex = 0;
-    let match: RegExpExecArray | null;
 
-    while ((match = regex.exec(raw)) !== null) {
-      const full = match[0];
-
-      const idRaw = match[1];
-      if (!idRaw) continue; // ← FIX: satisfies TypeScript
-
-      const id = idRaw.toLowerCase();
-
-      const info = infoMap[id];
+    for (const t of tokens) {
+      // Unknown refs stay literal text. For wikilinks the caller has already
+      // failed loudly on unresolvable refs before we get here.
+      const info = infoMap[t.ref];
       if (!info) continue;
 
       // Preserve text before the reference
-      const before = raw.slice(lastIndex, match.index);
+      const before = raw.slice(lastIndex, t.start);
       if (before) pieces.push({ type: "text", value: before });
 
-      // Insert <linkReference> AST node
+      // Insert <linkReference> AST node — for a wikilink this consumes BOTH
+      // bracket pairs, so `[[x]]` normalizes to `[Handle][x]`.
       pieces.push({
         type: "linkReference",
-        identifier: id,
+        identifier: t.ref,
         referenceType: "full",
         children: [{ type: "text", value: info.handle }],
       });
 
-      lastIndex = match.index + full.length;
+      lastIndex = t.end;
     }
 
     // Nothing replaced → leave original node
