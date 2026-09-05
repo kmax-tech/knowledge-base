@@ -50,13 +50,15 @@ There is no build/compile step for development — everything runs via `tsx`. Ty
 
 - **`src/core/markdown-utils.ts`** — AST parsing/stringify (remark + remarkFrontmatter), file walking with minimatch ignore, YAML ID generation (nanoid)
 - **`src/core/reference-utils.ts`** — AST visitors: `findRefs` extracts linkReference nodes and shorthand `[id]` from text nodes; `updateRefs` rewrites usages and definitions
-- **`src/core/reference-db.ts`** — `getInfoForRefs`: bulk SQL lookup matching both `id` and `title_short`, returns `RefInfoMap` with relative paths
-- **`src/core/db.ts`** — SQLite singleton connection; schema has `markdown_files(id, path, title, title_short)` and `file_links(source_id, target_id)`
+- **`src/core/handle.ts`** — the handle standard: `HANDLE_RE`, `slugifyHandle` (spec: `docs/handle-standard.md`; Python twin in accessio, parity guarded by `tests/fixtures/slug-parity.json`)
+- **`src/core/reference-db.ts`** — `getInfoForRefs`: bulk SQL lookup matching `id` OR `handle` OR `handle_aliases.alias`, returns `RefInfoMap` with relative paths; ambiguous refs throw
+- **`src/core/db.ts`** — SQLite singleton connection; schema has `markdown_files(id, path, title, handle)`, `handle_aliases(alias, id)` (retired handles that keep resolving), and `file_links(source_id, target_id)`
+- **`src/core/assign-handles.ts`** — mass handle derivation for handle-less notes (cite-key stems → authorYY, otherwise stem slug with parentdir/suffix collision resolution)
 - **`src/cli/commands/server.ts`** — Unix socket server accepting JSON requests for `create`, `create-id`, `reserve-id`
 
 ### Configuration
 
-`config.yml` at project root defines `ROOT_DIR`, `DB_PATH`, and `ignore` patterns (minimatch). Loaded by `src/core/config.ts`.
+`config.yml` at project root defines `ROOT_DIRS` (array; legacy `ROOT_DIR` read as fallback), `DB_PATH`, and `ignore` patterns (minimatch). Loaded by `src/core/config.ts`.
 
 ### Testing
 
@@ -67,5 +69,7 @@ Tests use vitest with fixtures in `tests/fixtures/indexing/`. Tests copy fixture
 - ESM throughout (`"type": "module"` in package.json, `"module": "nodenext"` in tsconfig)
 - All imports use `.js` extensions (required by NodeNext module resolution)
 - IDs are normalized to lowercase everywhere
-- Frontmatter handle is `note_id` (owned exclusively); a foreign `id` is never read except for the guarded one-time migration in `ensureYamlId`. DB column stays `id`.
-- The `tools/` directory contains Python helper scripts (not part of the main TypeScript tool)
+- Frontmatter identity is `note_id` (owned exclusively); a foreign `id` is never read except for the guarded one-time migration in `ensureYamlId`. DB column stays `id`.
+- Handles follow the grammar in `docs/handle-standard.md` (lowercase kebab, 2-40 chars); enforcement lives in `create` (derive + validate), the sync plan phase (findings), and accessio's admission
+- Every frontmatter write goes through `setFrontmatterField` in `src/core/markdown-utils.ts` (block-preserving, minimal diff) — never reserialize a whole YAML block
+- The `tools/` directory holds one-off migration scripts (run via `npx tsx`), not recurring commands

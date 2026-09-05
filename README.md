@@ -88,14 +88,38 @@ npm run update-links -- ./notes/example.md
 
 # Dry run — writes output to <file>-debug.md instead of overwriting
 npm run update-links -- ./notes/ --debug
+
+# Propose handles for notes that have none (frontmatter only; sync updates the DB)
+npm run assign-handles            # dry-run report, grouped by derivation rule
+npm run assign-handles -- --apply
+
+# Fuzzy-pick a handle: [[handle]] to stdout + clipboard (fzf + bat preview)
+npm run pick
+npm run pick -- --list            # raw candidates, for editor integrations
 ```
+
+## Daily workflow (der Ablauf)
+
+1. Write `[[handle]]` where you want the link. Find the handle via
+   `note-link` (zsh), `npm run pick`, or `my/insert-note-link` in Emacs —
+   all three read the same candidate query (see `docs/handle-standard.md`).
+   A ref to a note you have not written yet is fine: it stays a loud finding
+   until the note exists.
+2. After a writing session run **`lib weave`** (= `sync` + `update-links`
+   over `~/work`): refs become relative links plus a References section.
+3. `lib doctor` (accessio) guards the rest: DB freshness, handle grammar,
+   dangling wikilinks.
+
+Renaming a handle: set the new `handle:`, move the old value into
+`aliases:` — old `[[refs]]` keep resolving and display the new name.
 
 ## Configuration
 
 Settings are defined in `config.yml`:
 
 ```yaml
-ROOT_DIR: "/path/to/your/notes"
+ROOT_DIRS:
+  - /Users/max/work
 DB_PATH: "/path/to/markdown_ids.db"
 ignore:
   - node_modules
