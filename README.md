@@ -52,14 +52,21 @@ Built on [remark](https://github.com/remarkjs/remark) for safe AST-based Markdow
 
    Paths are computed relative to the file containing the reference.
 
-5. **`handle` must be unique** — references also resolve against the
-   `handle` frontmatter alias (named `title_short` before 2026-07; the old
-   field is still read as a fallback), so two notes sharing one alias would make
-   `[alias]` ambiguous. `sync` warns loudly when it finds duplicates, and
-   `update-links` refuses to resolve an ambiguous alias (the error lists the
-   conflicting files) instead of silently picking one. Producers are expected
-   to enforce uniqueness at creation (scrinium does, with deterministic
-   escalation like `walton15` → `walton15-classification`).
+5. **`handle` must be unique and conform to the handle standard**
+   (`docs/handle-standard.md`: lowercase kebab, 2-40 chars; `create` derives
+   it from the title, `sync` reports shape violations and treats them as
+   absent). References also resolve against the `handle` frontmatter alias
+   (named `title_short` before 2026-07; the old field is still read as a
+   fallback), so two notes sharing one alias would make `[alias]` ambiguous.
+   `sync` warns loudly when it finds duplicates, and `update-links` refuses
+   to resolve an ambiguous alias (the error lists the conflicting files)
+   instead of silently picking one. Producers are expected to enforce
+   uniqueness at creation (accessio's library admission does, with
+   deterministic escalation like `walton15` → `walton15-classification`).
+
+6. **Renames keep resolving** — a retired handle moves into the frontmatter
+   `aliases:` list; sync mirrors it into `handle_aliases`, and refs resolve
+   via id OR handle OR alias (an alias renders as the note's current handle).
 
 ## Usage
 

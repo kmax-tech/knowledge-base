@@ -3,21 +3,24 @@ import path from "path";
 import yaml from "js-yaml";
 import type { Database } from "sqlite";
 import { generateUniqueId } from "./markdown-utils.js";
+import { isValidHandle, slugifyHandle } from "./handle.js";
 
 /**
- * Build a filesystem-safe filename from a title.
+ * Build a filesystem-safe filename from a title — same slug rule as the
+ * handle grammar, so filename and derived handle stay aligned.
  */
 function toSafeFilename(title: string, fallbackId: string): string {
-  const safe = title
-    .replace(/[^\w\s-]/g, "")
-    .trim()
-    .replace(/\s+/g, "-")
-    .toLowerCase();
-  return `${safe || fallbackId}.md`;
+  return `${slugifyHandle(title) || fallbackId}.md`;
 }
 
 /**
  * Build the standard YAML header object.
+ *
+ * The handle is DERIVED from the title (docs/handle-standard.md), never the
+ * title verbatim — that is how 31 space-carrying, unreferenceable handles
+ * accumulated. An explicit handle must already conform; it is rejected (with
+ * the conforming slug as a suggestion) rather than silently rewritten,
+ * because the caller asked for something specific.
  */
 function buildHeader(
   title: string,
@@ -25,9 +28,17 @@ function buildHeader(
   handle?: string,
   tags?: string[]
 ): Record<string, unknown> {
+  if (handle !== undefined && !isValidHandle(handle)) {
+    const suggestion = slugifyHandle(handle);
+    throw new Error(
+      `Invalid handle ${JSON.stringify(handle)} — must match the handle ` +
+        `grammar (lowercase kebab, 2-40 chars, see docs/handle-standard.md)` +
+        (suggestion ? `. Suggestion: "${suggestion}"` : "")
+    );
+  }
   return {
     title,
-    handle: handle || title,
+    handle: handle || slugifyHandle(title) || slugifyHandle(id),
     note_id: id,
     created_at: new Date().toISOString(),
     tags: tags || [],

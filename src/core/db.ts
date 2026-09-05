@@ -22,6 +22,16 @@ export async function initDb(db: Database): Promise<void> {
       FOREIGN KEY (target_id) REFERENCES markdown_files(id) ON DELETE CASCADE,
       PRIMARY KEY (source_id, target_id)
     );
+
+    -- Retired handles that must keep resolving (rename safety): a note's
+    -- frontmatter "aliases:" list, mirrored here by sync. NOCASE so legacy
+    -- mixed-case refs still hit; UNIQUE via PK guards alias<->alias only —
+    -- alias<->handle shadowing is a sync plan finding.
+    CREATE TABLE IF NOT EXISTS handle_aliases (
+      alias TEXT PRIMARY KEY COLLATE NOCASE,
+      id TEXT NOT NULL,
+      FOREIGN KEY (id) REFERENCES markdown_files(id) ON DELETE CASCADE
+    );
   `);
   await migrateTitleShortColumn(db);
 }

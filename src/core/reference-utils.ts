@@ -31,10 +31,16 @@ function extractReferenceTitle(lr: LinkReference): string | null {
  * would match the inner `[x]` and leave the outer brackets behind, mangling
  * the output to `[[X][x]]`.
  */
-const TEXT_REF_RE = /\[\[([^\][]*)\]\]|\[([A-Za-z0-9_-]+)\]/g;
+// The shorthand alternative mirrors the handle grammar (docs/handle-standard.md):
+// no underscore — a `[foo_bar]` could parse but never resolve, and dropping it
+// also stops matching prose/code artifacts like [html_rebuild]. Uppercase stays
+// accepted at parse time (legacy refs) and is lowercased at lookup.
+const TEXT_REF_RE = /\[\[([^\][]*)\]\]|\[([A-Za-z0-9-]+)\]/g;
 
-// Only the bare form is supported: no `[[x|alias]]`, no `[[x#section]]`.
-const BARE_HANDLE_RE = /^[A-Za-z0-9_-]+$/;
+// Only the bare form is supported: no `[[x|alias]]`, no `[[x#section]]`, and —
+// aligned with the handle grammar — no underscore (reported as malformed, so
+// the failure is loud instead of a ref that can never resolve).
+const BARE_HANDLE_RE = /^[A-Za-z0-9-]+$/;
 
 interface TextRefToken {
   start: number;

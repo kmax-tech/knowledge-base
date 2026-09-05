@@ -28,6 +28,9 @@ export interface MarkdownHeader {
   handle?: string;
   /** Legacy name of `handle` (renamed 2026-07). Read as fallback; never written. */
   title_short?: string;
+  /** Retired handles that keep resolving (rename safety) — mirrored into the
+   * handle_aliases table by sync. See docs/handle-standard.md. */
+  aliases?: string[];
   tags?: string[];
   [key: string]: string | string[] | undefined;
 }
@@ -72,6 +75,38 @@ export interface NoteIdDecision {
   header: MarkdownHeader;
   /** True when the file does not yet carry this note_id and needs a write. */
   needsIdWrite: boolean;
+  /** True when the file has no frontmatter block yet (one will be created). */
+  needsBlockCreate: boolean;
+}
+
+/** A parsed frontmatter block: raw YAML text plus the header object. */
+interface FrontmatterBlock {
+  rawYaml: string;
+  header: MarkdownHeader;
+  /** Length of the full block (fences included) in the file text. */
+  blockLength: number;
+}
+
+/**
+ * Parse a file's frontmatter. Three outcomes:
+ *   - a block that parses to a YAML mapping → the block
+ *   - no block, or a leading `---` that is really a horizontal rule (the
+ *     "block" parses to a string/array, not a mapping) → null
+ *   - a block with corrupt YAML → throws (caller decides; sync skips the file)
+ */
+function parseFrontmatter(text: string): FrontmatterBlock | null {
+  const match = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (!match) return null;
+  const parsed = yaml.load(match[1]!);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    // Not a mapping — a horizontal rule or stray fences, not frontmatter.
+    return null;
+  }
+  return {
+    rawYaml: match[1]!,
+    header: parsed as MarkdownHeader,
+    blockLength: match[0].length,
+  };
 }
 
 /**
@@ -87,7 +122,9 @@ export interface NoteIdDecision {
  * has not been synced yet and gets a fresh identity; minted ids also avoid
  * this set so two new files cannot collide.
  *
- * Returns null for files without frontmatter or with corrupt YAML.
+ * A file WITHOUT frontmatter is indexed too (needsBlockCreate: a block is
+ * created on apply) — structural notes (README, PROTOCOL, 00-index) are
+ * addressable link targets by decision. Returns null only for corrupt YAML.
  */
 export async function decideNoteId(
   filePath: string,
@@ -95,17 +132,15 @@ export async function decideNoteId(
   plannedIds?: Set<string>
 ): Promise<NoteIdDecision | null> {
   const text = await fs.readFile(filePath, "utf8");
-  const yamlMatch = text.match(/^---\n([\s\S]*?)\n---\n?/);
 
-  if (!yamlMatch) return null;
-
-  let header: MarkdownHeader = {};
+  let block: FrontmatterBlock | null;
   try {
-    header = (yaml.load(yamlMatch[1]!) as MarkdownHeader) || {};
+    block = parseFrontmatter(text);
   } catch (err) {
     console.warn(`⚠ Corrupt YAML in ${filePath}: ${err instanceof Error ? err.message : err}`);
     return null;
   }
+  const header: MarkdownHeader = block?.header ?? {};
 
   const absPath = path.resolve(filePath);
   let noteId = typeof header.note_id === "string" ? header.note_id : undefined;
@@ -151,28 +186,50 @@ export async function decideNoteId(
     } while (plannedIds?.has(noteId.toLowerCase()));
   }
 
-  return { id: noteId, header, needsIdWrite: header.note_id !== noteId };
+  return {
+    id: noteId,
+    header,
+    needsIdWrite: header.note_id !== noteId,
+    needsBlockCreate: block === null,
+  };
 }
 
 /**
- * Write `noteId` into the file's frontmatter (the isolated side effect).
+ * Set ONE top-level frontmatter field — THE shared frontmatter editor.
  *
- * Block-preserving: injects/replaces ONLY the note_id line in the raw
+ * Every frontmatter mutation in the stack (note_id injection by sync,
+ * handle fixes, alias appends, assign-handles) goes through here so all
+ * writers serialize identically and diffs stay minimal.
+ *
+ * Block-preserving: injects/replaces ONLY the one line in the raw
  * frontmatter, leaving every other line byte-for-byte intact. This matters
  * for .qmd (Quarto) whose frontmatter is richer/order-sensitive (format:,
  * execute:, nested blocks) and would be mangled by a full yaml.dump reflow.
+ * A file without frontmatter (including one that merely starts with a `---`
+ * horizontal rule) gets a fresh block prepended.
  *
  * Side effects: rewrites the file at `filePath`.
  */
-export async function writeNoteId(filePath: string, noteId: string): Promise<void> {
+export async function setFrontmatterField(
+  filePath: string,
+  key: string,
+  value: string | string[]
+): Promise<void> {
   const text = await fs.readFile(filePath, "utf8");
-  const yamlMatch = text.match(/^---\n([\s\S]*?)\n---\n?/);
-  if (!yamlMatch) {
-    throw new Error(`writeNoteId: no frontmatter in ${filePath}`);
+  const block = parseFrontmatter(text);
+  if (!block) {
+    const fresh = upsertYamlField("", key, value).replace(/^\n/, "");
+    await fs.writeFile(filePath, `---\n${fresh}\n---\n\n${text}`, "utf8");
+    return;
   }
-  const content = text.slice(yamlMatch[0].length);
-  const patchedYaml = upsertYamlField(yamlMatch[1]!, "note_id", noteId);
+  const content = text.slice(block.blockLength);
+  const patchedYaml = upsertYamlField(block.rawYaml, key, value);
   await fs.writeFile(filePath, `---\n${patchedYaml}\n---\n${content}`, "utf8");
+}
+
+/** Write `noteId` into the file's frontmatter (the isolated side effect). */
+export async function writeNoteId(filePath: string, noteId: string): Promise<void> {
+  await setFrontmatterField(filePath, "note_id", noteId);
 }
 
 /**
@@ -197,13 +254,21 @@ export async function ensureYamlId(
 }
 
 /**
- * Insert or replace a single top-level scalar field in a raw YAML frontmatter
- * block, preserving every other line verbatim. The value is always quoted so an
- * all-digit id can't be re-read as a number (which would look like a missing
- * string note_id and trigger endless regeneration).
+ * Insert or replace a single top-level field in a raw YAML frontmatter
+ * block, preserving every other line verbatim. Scalar values are always
+ * quoted so an all-digit id can't be re-read as a number (which would look
+ * like a missing string note_id and trigger endless regeneration); list
+ * values render flow-style on one line (`key: ["a", "b"]`).
  */
-function upsertYamlField(rawYaml: string, key: string, value: string): string {
-  const line = `${key}: "${value}"`;
+function upsertYamlField(
+  rawYaml: string,
+  key: string,
+  value: string | string[]
+): string {
+  const rendered = Array.isArray(value)
+    ? `[${value.map((v) => `"${v}"`).join(", ")}]`
+    : `"${value}"`;
+  const line = `${key}: ${rendered}`;
   const lines = rawYaml.split("\n");
   const idx = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
   if (idx >= 0) {

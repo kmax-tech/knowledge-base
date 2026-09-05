@@ -28,6 +28,7 @@ import {
 } from "../core/markdown-utils.js";
 
 import { findRefs } from "../core/reference-utils.js";
+import { isValidHandle } from "../core/handle.js";
 
 /**
  * Normalize a single root or array of roots into a string[]. Convenience for
@@ -49,10 +50,23 @@ export interface PlanEntry {
   needsIdWrite: boolean;
   title: string | null;
   handle: string | null;
+  /** Retired handles that keep resolving (frontmatter `aliases:`), lowercased. */
+  aliases: string[];
+}
+
+/** A frontmatter handle/alias whose shape violates the handle grammar. */
+export interface InvalidHandleFinding {
+  path: string;
+  field: "handle" | "aliases";
+  value: string;
 }
 
 export interface SyncPlan {
   entries: PlanEntry[];
+  /** Shape violations: reported, and the offending value is treated as
+   * absent (the note stays indexed and reachable by id). A bad shape
+   * corrupts nothing — unlike a duplicate — so it must not block the sync. */
+  invalidHandles: InvalidHandleFinding[];
 }
 
 export interface SyncOptions {
@@ -82,6 +96,7 @@ export async function scanAndStoreMarkdownIds(
   const plan = await planIndex(roots, db, ignorePatterns);
   const planDuplicates = findPlanDuplicateHandles(plan.entries);
   planDuplicates.push(...(await findReservedHandleConflicts(db, plan)));
+  planDuplicates.push(...findAliasCollisions(plan.entries));
   const enforcing = await handleUniqueIndexExists(db);
 
   if (planDuplicates.length > 0 && enforcing) {
@@ -109,6 +124,7 @@ export async function scanAndStoreMarkdownIds(
     if (idWrites.length > 20) console.log(`    ... ${idWrites.length - 20} more`);
     console.log(`  stale DB rows that would be pruned: ${wouldPrune}`);
     warnDuplicates(planDuplicates);
+    warnInvalidHandles(plan.invalidHandles);
     console.log("Nothing was written (dry-run).");
     return;
   }
@@ -128,6 +144,7 @@ export async function scanAndStoreMarkdownIds(
     console.log(`🧹 Pruned ${pruned} stale row(s) for files no longer present.`);
   }
   warnDuplicates(duplicates);
+  warnInvalidHandles(plan.invalidHandles);
 
   if (missingRefs.length > 0) {
     console.log("\nMissing References:");
@@ -158,27 +175,61 @@ export async function planIndex(
   const plannedIds = new Set<string>();
   const entries: PlanEntry[] = [];
 
+  const invalidHandles: InvalidHandleFinding[] = [];
+
   for (const rootDir of roots) {
     for await (const fullPath of walkMarkdownFiles(rootDir, { ignorePatterns })) {
       const decision = await decideNoteId(fullPath, db, plannedIds);
       if (!decision) continue;
 
+      const absPath = path.resolve(fullPath);
       const normId = String(decision.id).toLowerCase();
       plannedIds.add(normId);
+
+      // Handle: lowercase-normalized (refs are lowercased at lookup, so the
+      // DB must store lowercase too) and shape-validated. An invalid handle
+      // becomes a finding and is treated as absent.
+      // Fallback: notes not yet migrated still carry the legacy
+      // `title_short` field (renamed to `handle` 2026-07).
+      const rawHandle =
+        decision.header.handle || decision.header.title_short || null;
+      let handle: string | null = null;
+      if (typeof rawHandle === "string" && rawHandle.trim() !== "") {
+        const normalized = rawHandle.trim().toLowerCase();
+        if (isValidHandle(normalized)) {
+          handle = normalized;
+        } else {
+          invalidHandles.push({ path: absPath, field: "handle", value: rawHandle });
+        }
+      }
+
+      // Aliases: same normalization and validation; the note's own current
+      // handle is redundant as an alias and dropped silently.
+      const aliases: string[] = [];
+      const rawAliases = decision.header.aliases;
+      for (const rawAlias of Array.isArray(rawAliases) ? rawAliases : []) {
+        if (typeof rawAlias !== "string" || rawAlias.trim() === "") continue;
+        const normalized = rawAlias.trim().toLowerCase();
+        if (!isValidHandle(normalized)) {
+          invalidHandles.push({ path: absPath, field: "aliases", value: rawAlias });
+        } else if (normalized !== handle && !aliases.includes(normalized)) {
+          aliases.push(normalized);
+        }
+      }
+
       entries.push({
-        path: path.resolve(fullPath),
+        path: absPath,
         noteId: decision.id,
         normId,
         needsIdWrite: decision.needsIdWrite,
         title: decision.header.title || null,
-        // Fallback: notes not yet migrated still carry the legacy
-        // `title_short` field (renamed to `handle` 2026-07).
-        handle: decision.header.handle || decision.header.title_short || null,
+        handle,
+        aliases,
       });
     }
   }
 
-  return { entries };
+  return { entries, invalidHandles };
 }
 
 /**
@@ -257,11 +308,23 @@ export async function applyIndex(
       }
     }
 
-    const fileIds = new Map(plan.entries.map((e) => [e.normId, e.path]));
+    // Mirror the plan's aliases (derived state, rebuilt wholesale like the
+    // link table). After the upserts so the FK target rows exist.
+    await db.exec("DELETE FROM handle_aliases");
+    for (const entry of plan.entries) {
+      for (const alias of entry.aliases) {
+        await db.run(
+          "INSERT INTO handle_aliases (alias, id) VALUES (?, ?)",
+          alias,
+          entry.normId
+        );
+      }
+    }
+
     const { missingRefs } = await indexMarkdownReferences(
       roots,
       db,
-      fileIds,
+      buildRefLookup(plan.entries),
       ignorePatterns
     );
 
@@ -334,6 +397,58 @@ async function countPruneCandidates(db: Database, plan: SyncPlan): Promise<numbe
     "SELECT id FROM markdown_files WHERE path IS NOT NULL"
   );
   return rows.filter((r) => !planIds.has(r.id)).length;
+}
+
+/**
+ * Alias collisions the UNIQUE PK cannot see: an alias claimed by two plan
+ * entries, or an alias that shadows a DIFFERENT note's current handle.
+ * Returned in HandleDuplicate shape so strict mode aborts on them exactly
+ * like on duplicate handles — resolution would otherwise be ambiguous at
+ * the first `[ref]` lookup.
+ */
+export function findAliasCollisions(entries: PlanEntry[]): HandleDuplicate[] {
+  const handleOwner = new Map<string, string>();
+  for (const e of entries) {
+    if (e.handle) handleOwner.set(e.handle, e.path);
+  }
+  const aliasOwner = new Map<string, string>();
+  const conflicts: HandleDuplicate[] = [];
+  for (const e of entries) {
+    for (const alias of e.aliases) {
+      const shadowed = handleOwner.get(alias);
+      if (shadowed && shadowed !== e.path) {
+        conflicts.push({
+          handle: alias,
+          paths: [`${e.path} (alias)`, `${shadowed} (current handle)`].sort(),
+        });
+        continue;
+      }
+      const prior = aliasOwner.get(alias);
+      if (prior && prior !== e.path) {
+        conflicts.push({
+          handle: alias,
+          paths: [`${e.path} (alias)`, `${prior} (alias)`].sort(),
+        });
+      } else {
+        aliasOwner.set(alias, e.path);
+      }
+    }
+  }
+  return conflicts;
+}
+
+function warnInvalidHandles(findings: InvalidHandleFinding[]): void {
+  if (findings.length === 0) return;
+  console.warn(
+    `\n⚠️ Invalid handle shapes — treated as absent (note stays reachable ` +
+      `by id); fix the frontmatter to make it referenceable:`
+  );
+  for (const f of findings) {
+    console.warn(`  ${f.path}: ${f.field}: ${JSON.stringify(f.value)}`);
+  }
+  console.warn(
+    `Grammar: lowercase kebab, 2-40 chars (docs/handle-standard.md).\n`
+  );
 }
 
 function warnDuplicates(duplicates: HandleDuplicate[]): void {
@@ -440,24 +555,41 @@ export async function findDuplicateHandles(
 }
 
 /**
+ * Ref token → target normId, over ids, handles, AND aliases (all lowercase).
+ * This is what makes `[handle]` and `[[old-alias]]` count as graph edges —
+ * resolving only ids would leave the link table nearly empty.
+ */
+export function buildRefLookup(entries: PlanEntry[]): Map<string, string> {
+  const lookup = new Map<string, string>();
+  for (const e of entries) {
+    lookup.set(e.normId, e.normId);
+  }
+  // Handles/aliases second, never shadowing an id (ids are the primary key).
+  for (const e of entries) {
+    if (e.handle && !lookup.has(e.handle)) lookup.set(e.handle, e.normId);
+    for (const alias of e.aliases) {
+      if (!lookup.has(alias)) lookup.set(alias, e.normId);
+    }
+  }
+  return lookup;
+}
+
+/**
  * Link rebuild (runs inside the apply transaction):
  * - parse each markdown file (AST) across all roots
  * - extract reference-style links
- * - resolve references to known IDs (case-insensitive)
+ * - resolve references via refLookup (ids, handles, aliases — lowercase)
  * - store file_links with lowercase IDs
  * - record missing references
  */
 export async function indexMarkdownReferences(
   rootDirs: string | string[],
   db: Database,
-  fileIds: Map<string, string>,
+  refLookup: Map<string, string>,
   ignorePatterns: string[] = []
 ): Promise<{ missingRefs: Array<{ file: string; ref: string }> }> {
   const roots = asRootDirs(rootDirs);
-  const idLookup = new Map<string, string>();
-  for (const id of fileIds.keys()) {
-    idLookup.set(id.toLowerCase(), id);
-  }
+  const idLookup = refLookup;
 
   // Clear existing link table
   await db.exec("DELETE FROM file_links");

@@ -1,0 +1,19 @@
+{
+  "_comment": "Shared parity fixtures for the handle slugifier. Consumed by noteweave (tests/handle.test.ts) AND accessio (test_handle_naming.py via the sibling path). Spec: noteweave/docs/handle-standard.md.",
+  "cases": [
+    { "input": "Über Fzf & Picker", "slug": "ueber-fzf-picker" },
+    { "input": "Einführung in die Cubologie", "slug": "einfuehrung-in-die-cubologie" },
+    { "input": "Größenmaße & Öfen", "slug": "groessenmasse-oefen" },
+    { "input": "entity relationship", "slug": "entity-relationship" },
+    { "input": "Bar-Haim", "slug": "bar-haim" },
+    { "input": "TREC  RAG", "slug": "trec-rag" },
+    { "input": "café résumé", "slug": "cafe-resume" },
+    { "input": "already-kebab-case", "slug": "already-kebab-case" },
+    { "input": "--edge--case--", "slug": "edge-case" },
+    { "input": "C++ & C#", "slug": "c-c" },
+    { "input": "2026-08-09 dotfiles improve", "slug": "2026-08-09-dotfiles-improve" },
+    { "input": "a very long title that would exceed the forty character cap of the handle grammar", "slug": "a-very-long-title-that-would-exceed-the" },
+    { "input": "😀 emoji only 😀", "slug": "emoji-only" },
+    { "input": "", "slug": "" }
+  ]
+}
