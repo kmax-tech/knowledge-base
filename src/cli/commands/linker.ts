@@ -5,7 +5,7 @@ import { updateMarkdownTarget } from "../../update/update-markdown-references.js
 export async function updateLinksCommand(
   targetPath: string,
   dbPath: string,
-  options: { debug?: boolean } = {}
+  options: { debug?: boolean; ignorePatterns?: string[] } = {}
 ): Promise<void> {
   await updateMarkdownTarget(targetPath, dbPath, options);
 }

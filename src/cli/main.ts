@@ -60,7 +60,10 @@ async function main() {
           process.exit(1);
         }
         const debug = flags.includes("--debug");
-        await updateLinksCommand(rawTarget.trim(), config.dbPath, { debug });
+        await updateLinksCommand(rawTarget.trim(), config.dbPath, {
+          debug,
+          ignorePatterns: config.ignore,
+        });
         break;
       }
 

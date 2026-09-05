@@ -288,11 +288,16 @@ export async function updateMarkdownFile(
 
 /**
  * Updates one file or all markdown files under a directory.
+ *
+ * Directory mode is per-file fault-tolerant: one malformed or unresolved
+ * wikilink must not abort a corpus run — failures are collected, reported
+ * at the end, and reflected in a non-zero exit. Single-file mode keeps
+ * throwing (the caller asked about exactly this file).
  */
 export async function updateMarkdownTarget(
   targetPath: string,
   dbPath: string,
-  { debug = false }: { debug?: boolean } = {}
+  { debug = false, ignorePatterns = [] }: { debug?: boolean; ignorePatterns?: string[] } = {}
 ): Promise<void> {
   let stats;
   try {
@@ -305,15 +310,30 @@ export async function updateMarkdownTarget(
   if (stats.isDirectory()) {
     console.log(`📁 Updating all Markdown files under: ${targetPath}`);
     let count = 0;
+    const failures: Array<{ file: string; message: string }> = [];
 
-    for await (const filePath of walkMarkdownFiles(targetPath)) {
-      await updateMarkdownFile(filePath, dbPath, { debug });
+    for await (const filePath of walkMarkdownFiles(targetPath, { ignorePatterns })) {
+      try {
+        await updateMarkdownFile(filePath, dbPath, { debug });
+      } catch (err) {
+        failures.push({
+          file: filePath,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
       count++;
     }
 
     console.log(
       `\n✅ Completed updates for ${count} Markdown files in: ${targetPath}`
     );
+    if (failures.length > 0) {
+      console.error(`\n❌ ${failures.length} file(s) failed:`);
+      for (const f of failures) {
+        console.error(`\n  ${f.file}\n  ${f.message.split("\n").join("\n  ")}`);
+      }
+      process.exitCode = 1;
+    }
   }
 
   else if (stats.isFile() && targetPath.endsWith(".md")) {
