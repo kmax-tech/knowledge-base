@@ -17,8 +17,13 @@ import {
 const REFERENCES_HEADING = "References";
 
 /**
- * Remove an existing "## References" section (and everything after it)
- * so we can regenerate it cleanly each time.
+ * Remove an existing "## References" section so we can regenerate it cleanly.
+ *
+ * Owned region: from the "## References" heading up to (excluding) the next
+ * heading of depth <= 2. Splicing to end-of-file instead ate every section an
+ * author appended after the generated block (2026-09-06,
+ * dupecheck-compare-dirs.md lost its verified-deletion notes) — the generated
+ * section is ours, the rest of the file never is.
  */
 function removeReferencesSection(tree: Root): void {
   const idx = tree.children.findIndex(
@@ -29,9 +34,16 @@ function removeReferencesSection(tree: Root): void {
       node.children[0]?.type === "text" &&
       (node.children[0] as { value: string }).value === REFERENCES_HEADING
   );
-  if (idx !== -1) {
-    tree.children.splice(idx);
+  if (idx === -1) return;
+  let end = tree.children.length;
+  for (let i = idx + 1; i < tree.children.length; i++) {
+    const node = tree.children[i];
+    if (node?.type === "heading" && node.depth <= 2) {
+      end = i;
+      break;
+    }
   }
+  tree.children.splice(idx, end - idx);
 }
 
 /**

@@ -270,6 +270,39 @@ Link via wikilink: [[target-note]].
   expect(output).not.toContain("[[");
 });
 
+test("updateMarkdownFile preserves authored sections after ## References", async () => {
+  // Regression (2026-09-06): removeReferencesSection spliced to end-of-file,
+  // eating every section an author appended below the generated block.
+  const src = await writeNote(
+    "source.md",
+    `---
+title: Source
+handle: source-note
+---
+
+Link via wikilink: [[target-note]].
+
+## References
+
+### Links to
+
+- [target-note](./target.md)
+
+## Nachtrag
+
+Authored content below the generated section must survive.
+`
+  );
+
+  await updateMarkdownFile(src, dbPath, { debug: true });
+
+  const output = await fs.readFile(src.replace(/\.md$/, "-debug.md"), "utf8");
+  expect(output).toContain("## Nachtrag");
+  expect(output).toContain("must survive");
+  // The stale generated section is still removed, not duplicated.
+  expect(output.match(/## References/g)?.length ?? 0).toBeLessThanOrEqual(1);
+});
+
 test("updateMarkdownFile rejects malformed wikilinks loudly", async () => {
   const src = await writeNote(
     "malformed.md",
