@@ -179,3 +179,13 @@ test("setFrontmatterField renders list values flow-style", async () => {
   const text = await fs.readFile(file, "utf8");
   expect(text).toContain('aliases: ["old-a", "older-a"]');
 });
+
+test("stringify does not escape task-list brackets", async () => {
+  const { generateAstTree, stringifyAstTree } = await import(
+    "../src/core/markdown-utils.js"
+  );
+  const tree = await generateAstTree("- [x] done\n- [ ] open\n");
+  const out = await stringifyAstTree(tree);
+  expect(out).toContain("- [x] done");
+  expect(out).not.toContain("\\[");
+});

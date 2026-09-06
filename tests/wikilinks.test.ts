@@ -152,10 +152,11 @@ Known [[known-id]] and unknown [[unknown-id]].
   const output = await stringifyAstTree(tree);
 
   expect(output).toContain("[known-id][known-id]");
-  // The unknown wikilink stays literal text. remark-stringify escapes the
-  // leading brackets on the round-trip (renders identically); the real
-  // pipeline errors on unresolved wikilinks before ever writing a file.
-  expect(output).toMatch(/\\\[\\\[unknown-id\]\]/);
+  // The unknown wikilink stays literal, verbatim and unescaped: the ref can
+  // resolve on a future run once the target note exists (the forward-ref
+  // pattern). The real pipeline errors on unresolved wikilinks before ever
+  // writing a file; this tests the AST layer beneath that guard.
+  expect(output).toContain("[[unknown-id]]");
   expect(output).not.toContain("[unknown-id]:");
 });
 

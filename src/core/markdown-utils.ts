@@ -355,7 +355,11 @@ export async function stringifyAstTree(tree: Root): Promise<string> {
       listItemIndent: "one",
     });
 
-  return processor.stringify(tree).toString();
+  // remark-stringify defensively escapes "[" (it COULD start a reference),
+  // which mangles task lists to "- \[x]" and bracketed prose on every
+  // update-links pass. Our ref syntax round-trips fine without the escape —
+  // anything that parses as a ref was already handled as one — so undo it.
+  return processor.stringify(tree).toString().replace(/\\\[/g, "[");
 }
 
 /**
