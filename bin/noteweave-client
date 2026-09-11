@@ -6,11 +6,29 @@
 # Usage:
 #   echo '{"command":"create","title":"My Note"}' | noteweave-client
 #   echo '{"command":"ping"}'                       | noteweave-client
+#   echo '{…}' | noteweave-client --no-start        # never wait for a cold start
+#   noteweave-client --start-async                  # nudge the server, return now
+#
+# The default path (lazy-start, wait up to 10s) is right for a caller that can
+# afford the wait. `note-capture` cannot: it exists to catch a thought before it
+# is gone, so a cold start must never block it and a dead server must never cost
+# it the note. Hence the two extra modes — probe-and-give-up, and start-without-
+# waiting — which together let a caller degrade to an unsynced file and have the
+# NEXT call be fast. See ~/bin/note-create.
 #
 # Environment:
 #   NOTEWEAVE_SOCK  — socket path (default /tmp/noteweave.sock)
 #   NOTEWEAVE_LOG   — server log file (default /tmp/noteweave.log)
+#
+# Exit: 0 ok · 1 server did not come up (default mode) · 7 server not running
+#       (--no-start only; the caller is expected to degrade, not to fail)
 set -euo pipefail
+
+mode=wait
+case "${1:-}" in
+  --no-start)    mode=no-start; shift ;;
+  --start-async) mode=start-async; shift ;;
+esac
 
 SOCK="${NOTEWEAVE_SOCK:-/tmp/noteweave.sock}"
 LOG_FILE="${NOTEWEAVE_LOG:-/tmp/noteweave.log}"
@@ -19,9 +37,19 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # Reliable UNIX-socket request/response: send stdin, half-close the write side,
 # read the full reply. macOS `nc -U` races (it exits on stdin EOF before an
 # async reply arrives), so we use python3 (always present on macOS) instead.
+# Reliable UNIX-socket request/response: send stdin, half-close the write side,
+# read the full reply. macOS `nc -U` races (it exits on stdin EOF before an
+# async reply arrives), so we use python3 (always present on macOS) instead.
+#
+# argv[2] is an optional timeout in seconds. Without it the socket blocks
+# forever, which is fine when we have already waited for the server anyway — but
+# not for a probe: a HUNG server (socket present, process wedged) would then
+# hang the caller too, which is exactly the failure `--no-start` exists to avoid.
 _PYCLIENT='
 import socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+if len(sys.argv) > 2:
+    s.settimeout(float(sys.argv[2]))
 s.connect(sys.argv[1])
 s.sendall(sys.stdin.buffer.read())
 try:
@@ -37,19 +65,23 @@ while True:
 sys.stdout.buffer.write(buf)
 '
 
-request() { python3 -c "$_PYCLIENT" "$SOCK"; }
+request() { python3 -c "$_PYCLIENT" "$SOCK" ${1:+"$1"}; }
 
 # Health probe: a live server answers ping with {"ok":true,...}. Going through
 # the socket (not just `[ -S ]`) also rejects a stale socket file left by a crash.
 probe() {
   [ -S "$SOCK" ] || return 1
-  printf '{"command":"ping"}' | request 2>/dev/null | grep -q '"ok":true'
+  printf '{"command":"ping"}' | request "${1:-}" 2>/dev/null | grep -q '"ok":true'
+}
+
+start_server() {
+  ( cd "$PROJECT_DIR" && nohup node_modules/.bin/tsx src/cli/main.ts server "$SOCK" >"$LOG_FILE" 2>&1 & disown ) || true
 }
 
 ensure_server() {
   probe && return 0
   echo "noteweave: server not running — starting…" >&2
-  ( cd "$PROJECT_DIR" && nohup node_modules/.bin/tsx src/cli/main.ts server "$SOCK" >"$LOG_FILE" 2>&1 & disown ) || true
+  start_server
   # Wait up to ~10s (first run also indexes the corpus, so allow a margin).
   for _ in $(seq 1 40); do
     sleep 0.25
@@ -59,5 +91,20 @@ ensure_server() {
   return 1
 }
 
-ensure_server
-request
+case "$mode" in
+  start-async)
+    # Nudge only. Already-running is success, not an error worth reporting.
+    probe 0.5 || start_server
+    exit 0
+    ;;
+  no-start)
+    # Half a second is generous for a local UNIX socket answering `ping`; if it
+    # does not, the caller is better served by degrading than by waiting.
+    probe 0.5 || exit 7
+    request 5
+    ;;
+  wait)
+    ensure_server
+    request
+    ;;
+esac
