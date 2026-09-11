@@ -4,6 +4,7 @@ import yaml from "js-yaml";
 import { beforeEach, afterEach, test, expect } from "vitest";
 import { getDbConnection, closeDb } from "../src/core/db.js";
 import { createMarkdownFile, reserveId } from "../src/core/create-markdown.js";
+import { ensureHandleUniqueIndex } from "../src/index/markdown-index.js";
 import type { Database } from "sqlite";
 
 let tmpDir: string;
@@ -125,4 +126,79 @@ test("reserveId uses generateUniqueId (no collisions)", async () => {
     expect(ids.has(id)).toBe(false);
     ids.add(id);
   }
+});
+
+// ── Creating a note must never destroy one ───────────────────────────────────
+// Before firstFreePath + the "wx" flag, a second note whose title slugged to an
+// existing filename silently TRUNCATED that file (fs.writeFile) while the DB
+// kept pointing at the original id: the text was gone and the row desynced in
+// one step. Both shell producers had carried a collision loop for exactly this
+// reason; folding them into this writer is what made its absence reachable.
+
+test("a colliding filename gets a suffix instead of overwriting the note", async () => {
+  const first = await createMarkdownFile(
+    db, tmpDir, "Same Title", "same-title-one", undefined, { registerPath: true }
+  );
+  await fs.appendFile(first.filePath, "\nprecious content from the user\n", "utf8");
+
+  const second = await createMarkdownFile(
+    db, tmpDir, "Same Title", "same-title-two", undefined, { registerPath: true }
+  );
+
+  expect(second.filePath).not.toBe(first.filePath);
+  expect(path.basename(second.filePath)).toBe("same-title-1.md");
+
+  const survivor = await fs.readFile(first.filePath, "utf8");
+  expect(survivor).toContain("precious content from the user");
+  expect(survivor).toContain(first.id);
+});
+
+test("a colliding handle writes no file at all", async () => {
+  // Enforcement lives on the partial UNIQUE index, which sync creates once the
+  // corpus is clean (see ensureHandleUniqueIndex). The production DB has it;
+  // a fresh test DB does not, so the guard under test has to be switched on.
+  await ensureHandleUniqueIndex(db);
+
+  await createMarkdownFile(
+    db, tmpDir, "Handle Clash", "handle-clash", undefined, { registerPath: true }
+  );
+  const before = (await fs.readdir(tmpDir)).filter((f) => f.endsWith(".md"));
+
+  // The UNIQUE handle index must reject this — and because the row goes in
+  // before the bytes, the rejection must leave the directory untouched.
+  await expect(
+    createMarkdownFile(
+      db, tmpDir, "Different Title", "handle-clash", undefined, { registerPath: true }
+    )
+  ).rejects.toThrow();
+
+  const after = (await fs.readdir(tmpDir)).filter((f) => f.endsWith(".md"));
+  expect(after).toEqual(before);
+});
+
+test("ext and nameSuffix shape the filename, not the handle", async () => {
+  const { filePath } = await createMarkdownFile(
+    db, tmpDir, "Warum ist das so", undefined, undefined,
+    { registerPath: true, ext: "qmd", nameSuffix: "erklaert" }
+  );
+  expect(path.basename(filePath)).toBe("warum-ist-das-so-erklaert.qmd");
+
+  const header = yaml.load(
+    (await fs.readFile(filePath, "utf8")).match(/^---\n([\s\S]*?)\n---/)![1]!
+  ) as Record<string, unknown>;
+  expect(header.handle).toBe("warum-ist-das-so");
+});
+
+test("umlauts survive into the filename as digraphs", async () => {
+  const { filePath } = await createMarkdownFile(
+    db, tmpDir, "Groesse fuer Masse", undefined, undefined, { registerPath: true }
+  );
+  expect(path.basename(filePath)).toBe("groesse-fuer-masse.md");
+
+  const umlaut = await createMarkdownFile(
+    db, tmpDir, "Größe für Maße", undefined, undefined, { registerPath: true }
+  );
+  // Same slug as the spelled-out form, so it collides and gets the suffix —
+  // what must NOT happen is the shell slugifier's "gr-e-f-r-ma-e".
+  expect(path.basename(umlaut.filePath)).toBe("groesse-fuer-masse-1.md");
 });

@@ -15,6 +15,10 @@ interface CreateRequest {
   title: string;
   handle?: string;
   dir?: string;
+  /** File extension without the dot (default "md"); "qmd" for Quarto notes. */
+  ext?: string;
+  /** Slug appended to the filename stem: "erklaert" -> foo-erklaert.qmd */
+  nameSuffix?: string;
 }
 
 interface ReserveIdRequest {
@@ -75,7 +79,14 @@ async function handleRequest(
         req.title,
         req.handle,
         undefined,
-        { registerPath: true }
+        // Conditional spread, not `ext: req.ext`: with
+        // exactOptionalPropertyTypes an explicit `undefined` is not the same
+        // as an absent key, and only the absent key falls back to the default.
+        {
+          registerPath: true,
+          ...(req.ext ? { ext: req.ext } : {}),
+          ...(req.nameSuffix ? { nameSuffix: req.nameSuffix } : {}),
+        }
       );
       return { ok: true, id, filePath, content };
     }
@@ -87,7 +98,12 @@ async function handleRequest(
         req.title,
         req.handle,
         undefined,
-        { registerPath: false, includeHeading: true }
+        {
+          registerPath: false,
+          includeHeading: true,
+          ...(req.ext ? { ext: req.ext } : {}),
+          ...(req.nameSuffix ? { nameSuffix: req.nameSuffix } : {}),
+        }
       );
       return { ok: true, id, filePath, content };
     }
