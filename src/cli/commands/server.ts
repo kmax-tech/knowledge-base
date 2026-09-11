@@ -19,6 +19,8 @@ interface CreateRequest {
   ext?: string;
   /** Slug appended to the filename stem: "erklaert" -> foo-erklaert.qmd */
   nameSuffix?: string;
+  /** Frontmatter tags, e.g. ["erklaert"] — a note's own classification. */
+  tags?: string[];
 }
 
 interface ReserveIdRequest {
@@ -78,7 +80,7 @@ async function handleRequest(
         outDir,
         req.title,
         req.handle,
-        undefined,
+        req.tags,
         // Conditional spread, not `ext: req.ext`: with
         // exactOptionalPropertyTypes an explicit `undefined` is not the same
         // as an absent key, and only the absent key falls back to the default.
@@ -97,7 +99,7 @@ async function handleRequest(
         outDir,
         req.title,
         req.handle,
-        undefined,
+        req.tags,
         {
           registerPath: false,
           includeHeading: true,
