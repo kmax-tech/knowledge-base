@@ -1,21 +1,8 @@
-// src/update/update-links.ts
+// src/core/reference-utils.ts
 
-import type {
-  Root,
-  Definition,
-  LinkReference,
-  Text,
-  PhrasingContent,
-  Parents,
-  RootContent,
-} from "mdast";
+import type { Root, Definition, LinkReference, Text } from "mdast";
 import { visit, SKIP } from "unist-util-visit";
-import type {
-  RefInfoMap,
-  RefDefinition,
-  RefResult,
-  RefUsage,
-} from "./types.js";
+import type { RefDefinition, RefResult, RefUsage } from "./types.js";
 
 // Extract the visible title from a linkReference node
 function extractReferenceTitle(lr: LinkReference): string | null {
@@ -42,14 +29,14 @@ const TEXT_REF_RE = /\[\[([^\][]*)\]\]|\[([A-Za-z0-9-]+)\]/g;
 // the failure is loud instead of a ref that can never resolve).
 const BARE_HANDLE_RE = /^[A-Za-z0-9-]+$/;
 
-interface TextRefToken {
+export interface TextRefToken {
   start: number;
   end: number;
   ref: string; // normalized lowercase
   kind: "wikilink" | "shorthand";
 }
 
-function scanTextRefs(raw: string): {
+export function scanTextRefs(raw: string): {
   tokens: TextRefToken[];
   malformed: string[];
 } {
@@ -144,149 +131,4 @@ export function findRefs(tree: Root): RefResult {
   });
 
   return { usages, definitions, malformedWikilinks };
-}
-
-/**
- * === Update link usages: [id] → [ShortTitle][id] ===
- */
-export function updateReferenceUsages(tree: Root, infoMap: RefInfoMap) {
-  //
-  // A) Update existing <linkReference> nodes
-  //
-  visit(
-    tree,
-    "linkReference",
-    (node: LinkReference, index, parent: Parents | undefined) => {
-      const ref = node.identifier.toLowerCase();
-      const info = infoMap[ref];
-      if (!info) return;
-
-      const firstChild = node.children?.[0];
-
-      // Rewrite empty or missing visible title
-      if (!firstChild || firstChild.type !== "text" || !firstChild.value.trim()) {
-        node.children = [{ type: "text", value: info.handle }];
-      }
-
-      // A file can contain `[[x]]` while a definition for x already exists
-      // (wikilink re-added after an earlier update-links run). remark then
-      // parses the inner [x] as a shortcut linkReference and leaves the outer
-      // brackets as literal text — strip them, or the output reads [[X][x]].
-      if (
-        node.referenceType === "shortcut" &&
-        parent &&
-        typeof index === "number"
-      ) {
-        const prev = parent.children[index - 1];
-        const next = parent.children[index + 1];
-        if (
-          prev?.type === "text" &&
-          next?.type === "text" &&
-          prev.value.endsWith("[") &&
-          next.value.startsWith("]")
-        ) {
-          prev.value = prev.value.slice(0, -1);
-          next.value = next.value.slice(1);
-        }
-      }
-    }
-  );
-
-  //
-  // B) Convert shorthand "[id]" and wikilinks "[[id]]" inside text nodes
-  //
-  visit(tree, "text", (node: Text, index, parent: Parents | undefined) => {
-    if (!parent || typeof index !== "number") return;
-
-    const raw = node.value;
-    const { tokens } = scanTextRefs(raw);
-
-    const pieces: RootContent[] = [];
-    let lastIndex = 0;
-
-    for (const t of tokens) {
-      // Unknown refs stay literal text. For wikilinks the caller has already
-      // failed loudly on unresolvable refs before we get here.
-      const info = infoMap[t.ref];
-      if (!info) continue;
-
-      // Preserve text before the reference
-      const before = raw.slice(lastIndex, t.start);
-      if (before) pieces.push({ type: "text", value: before });
-
-      // Insert <linkReference> AST node — for a wikilink this consumes BOTH
-      // bracket pairs, so `[[x]]` normalizes to `[Handle][x]`.
-      pieces.push({
-        type: "linkReference",
-        identifier: t.ref,
-        referenceType: "full",
-        children: [{ type: "text", value: info.handle }],
-      });
-
-      lastIndex = t.end;
-    }
-
-    // Nothing replaced → leave original node
-    if (pieces.length === 0) return;
-
-    // Append trailing text
-    const after = raw.slice(lastIndex);
-    if (after) pieces.push({ type: "text", value: after });
-
-    // Replace original text node with new sequence
-    parent.children.splice(index, 1, ...pieces);
-  });
-}
-
-/**
- * === Update or Create definitions ===
- */
-export function updateReferenceDefinitions(tree: Root, infoMap: RefInfoMap) {
-  const defs = new Map<string, Definition>();
-
-  // Collect existing definitions (normalized)
-  visit(tree, "definition", (node: Definition) => {
-    defs.set(node.identifier.toLowerCase(), node);
-  });
-
-  // Update or append definitions
-  for (const ref of Object.keys(infoMap)) {
-    const info = infoMap[ref];
-    if (info === undefined) return;
-
-    let def = defs.get(ref);
-    if (def) {
-      def.url = info.url;
-      def.title = info.title;
-    } else {
-      def = {
-        type: "definition",
-        identifier: ref, // already lowercase
-        label: ref,
-        url: info.url,
-        title: info.title,
-      };
-      appendDefinition(tree, def);
-    }
-  }
-}
-
-/**
- * Append a new definition at the end
- */
-function appendDefinition(tree: Root, def: Definition) {
-  tree.children ??= [];
-  tree.children.push(def);
-}
-
-/**
- * Main entry: update all refs.
- * Accepts a pre-computed infoMap to avoid redundant AST traversal.
- */
-export function updateRefs(
-  tree: Root,
-  infoMap: RefInfoMap
-) {
-  updateReferenceUsages(tree, infoMap);
-  updateReferenceDefinitions(tree, infoMap);
 }

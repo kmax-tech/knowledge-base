@@ -4,11 +4,9 @@ import yaml from "js-yaml";
 import minimatch from "minimatch";
 import { nanoid } from "nanoid";
 import type { Database } from "sqlite";
-import { remark } from "remark";
 import { visit } from "unist-util-visit";
 import type { Root, Definition } from "mdast";
 import { unified } from "unified";
-import remarkStringify from "remark-stringify";
 import remarkParse from "remark-parse";
 
 import remarkFrontmatter from "remark-frontmatter";
@@ -343,28 +341,6 @@ export async function* walkMarkdownFiles(
   }
 }
 
-/**
- * Converts an MDAST tree back to Markdown text.
- */
-export async function stringifyAstTree(tree: Root): Promise<string> {
-  const processor = unified()
-    .use(remarkFrontmatter, ["yaml"])   // 🔥 Preserve YAML
-    .use(remarkStringify, {
-      bullet: "-",
-      fences: true,
-      listItemIndent: "one",
-    });
-
-  // remark-stringify defensively escapes "[" (it COULD start a reference),
-  // which mangles task lists to "- \[x]" and bracketed prose on every
-  // update-links pass. Our ref syntax round-trips fine without the escape —
-  // anything that parses as a ref was already handled as one — so undo it.
-  return processor.stringify(tree).toString().replace(/\\\[/g, "[");
-}
-
-/**
- * Parses Markdown text into an MDAST (Markdown Abstract Syntax Tree).
- */
 export async function generateAstTree(markdownText: string): Promise<Root> {
   const processor = unified()
     .use(remarkParse)

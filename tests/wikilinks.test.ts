@@ -4,8 +4,9 @@ import { beforeEach, test, expect } from "vitest";
 import { getDbConnection, closeDb } from "../src/core/db.js";
 import { scanAndStoreMarkdownIds } from "../src/index/markdown-index.js";
 import { updateMarkdownFile } from "../src/update/update-markdown-references.js";
-import { generateAstTree, stringifyAstTree } from "../src/core/markdown-utils.js";
-import { findRefs, updateRefs } from "../src/core/reference-utils.js";
+import { generateAstTree } from "../src/core/markdown-utils.js";
+import { rewriteReferences } from "../src/update/source-rewrite.js";
+import { findRefs } from "../src/core/reference-utils.js";
 import type { RefInfoMap } from "../src/core/types.js";
 
 // ---------------------------------------------------------------------------
@@ -87,10 +88,10 @@ Real one: [[real-ref]]
 });
 
 // ---------------------------------------------------------------------------
-// AST-level: updateRefs
+// Source-level: rewriteReferences
 // ---------------------------------------------------------------------------
 
-test("updateRefs converts [[x]] into a full reference, consuming both bracket pairs", async () => {
+test("rewriteReferences converts [[x]] into a full reference, consuming both bracket pairs", async () => {
   const md = `---
 title: test
 ---
@@ -103,8 +104,7 @@ See [[my-note]] for details.
     "my-note": { title: "My Note Title", handle: "my-note", url: "./my-note.md" },
   };
 
-  updateRefs(tree, infoMap);
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
 
   expect(output).toContain("[my-note][my-note]");
   expect(output).toContain('[my-note]: ./my-note.md "My Note Title"');
@@ -113,7 +113,7 @@ See [[my-note]] for details.
   expect(output).not.toContain("]]");
 });
 
-test("updateRefs handles shorthand and wikilink in the same text node", async () => {
+test("rewriteReferences handles shorthand and wikilink in the same text node", async () => {
   const md = `---
 title: test
 ---
@@ -127,15 +127,14 @@ Both [alpha] and [[beta]] on one line.
     beta: { title: "Beta", handle: "beta", url: "./beta.md" },
   };
 
-  updateRefs(tree, infoMap);
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
 
   expect(output).toContain("[alpha][alpha]");
   expect(output).toContain("[beta][beta]");
   expect(output).not.toContain("[[");
 });
 
-test("updateRefs leaves unknown [[wikilinks]] as literal text", async () => {
+test("rewriteReferences leaves unknown [[wikilinks]] as literal text", async () => {
   const md = `---
 title: test
 ---
@@ -148,8 +147,7 @@ Known [[known-id]] and unknown [[unknown-id]].
     "known-id": { title: "Known", handle: "known-id", url: "./known.md" },
   };
 
-  updateRefs(tree, infoMap);
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
 
   expect(output).toContain("[known-id][known-id]");
   // The unknown wikilink stays literal, verbatim and unescaped: the ref can
@@ -160,7 +158,7 @@ Known [[known-id]] and unknown [[unknown-id]].
   expect(output).not.toContain("[unknown-id]:");
 });
 
-test("updateRefs output is idempotent for wikilinks", async () => {
+test("rewriteReferences output is idempotent for wikilinks", async () => {
   const md = `---
 title: test
 ---
@@ -171,18 +169,13 @@ See [[my-note]] twice: [[my-note]].
     "my-note": { title: "My Note", handle: "my-note", url: "./my-note.md" },
   };
 
-  const tree1 = await generateAstTree(md);
-  updateRefs(tree1, infoMap);
-  const pass1 = await stringifyAstTree(tree1);
-
-  const tree2 = await generateAstTree(pass1);
-  updateRefs(tree2, infoMap);
-  const pass2 = await stringifyAstTree(tree2);
+  const pass1 = rewriteReferences(md, await generateAstTree(md), infoMap, "");
+  const pass2 = rewriteReferences(pass1, await generateAstTree(pass1), infoMap, "");
 
   expect(pass2).toBe(pass1);
 });
 
-test("updateRefs strips leftover brackets when [[x]] meets an existing definition", async () => {
+test("rewriteReferences strips leftover brackets when [[x]] meets an existing definition", async () => {
   // With a definition present, remark parses the inner [x] of [[x]] as a
   // shortcut linkReference and the outer brackets become literal text.
   const md = `---
@@ -199,8 +192,7 @@ Re-added wikilink [[my-note]] after an earlier run.
     "my-note": { title: "My Note", handle: "my-note", url: "./my-note.md" },
   };
 
-  updateRefs(tree, infoMap);
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
 
   expect(output).not.toContain("[[");
   expect(output).not.toContain("]]");

@@ -41,15 +41,15 @@ There is no build/compile step for development — everything runs via `tsx`. Ty
    - Pass 2: Parse each file's AST, extract reference-style links, resolve against known IDs, store edges in `file_links` table
 
 2. **Update-links** — `src/update/update-markdown-references.ts` per file:
-   - Parse to AST, remove existing `## References` section, extract `[id]` usages
-   - Bulk-resolve IDs via DB, update AST (rewrite link text + append definitions)
-   - Append visible References section (outgoing "Links to" + incoming "Referenced by")
-   - Stringify AST back to Markdown
+   - Parse to AST (positions are all it is used for), extract `[id]` usages
+   - Bulk-resolve IDs via DB, build the References text (outgoing "Links to" + incoming "Referenced by")
+   - Rewrite the **source text** at the reference spans (`src/update/source-rewrite.ts`): usages → `[handle][id]`, definition lines rewritten or appended, the owned `## References` region regenerated in place. Every byte outside those edits survives — the AST is never stringified back (that reflowed whole notes until 2026-09-22)
 
 ### Key modules
 
-- **`src/core/markdown-utils.ts`** — AST parsing/stringify (remark + remarkFrontmatter), file walking with minimatch ignore, YAML ID generation (nanoid)
-- **`src/core/reference-utils.ts`** — AST visitors: `findRefs` extracts linkReference nodes and shorthand `[id]` from text nodes; `updateRefs` rewrites usages and definitions
+- **`src/core/markdown-utils.ts`** — AST parsing (remark-parse + remarkFrontmatter), file walking with minimatch ignore, YAML ID generation (nanoid)
+- **`src/core/reference-utils.ts`** — AST visitors: `findRefs` extracts linkReference nodes and shorthand `[id]` / `[[id]]` from text nodes (`scanTextRefs` is the shared tokenizer)
+- **`src/update/source-rewrite.ts`** — `rewriteReferences`: span-based source edits for usages, definitions and the References block; `findReferencesSpan` defines the owned region
 - **`src/core/handle.ts`** — the handle standard: `HANDLE_RE`, `slugifyHandle` (spec: `docs/handle-standard.md`; Python twin in accessio, parity guarded by `tests/fixtures/slug-parity.json`)
 - **`src/core/reference-db.ts`** — `getInfoForRefs`: bulk SQL lookup matching `id` OR `handle` OR `handle_aliases.alias`, returns `RefInfoMap` with relative paths; ambiguous refs throw
 - **`src/core/db.ts`** — SQLite singleton connection; schema has `markdown_files(id, path, title, handle)`, `handle_aliases(alias, id)` (retired handles that keep resolving), and `file_links(source_id, target_id)`

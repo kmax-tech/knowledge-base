@@ -1,6 +1,7 @@
 import { test, expect } from "vitest";
-import { generateAstTree, stringifyAstTree } from "../src/core/markdown-utils.js";
-import { findRefs, updateRefs } from "../src/core/reference-utils.js";
+import { generateAstTree } from "../src/core/markdown-utils.js";
+import { rewriteReferences } from "../src/update/source-rewrite.js";
+import { findRefs } from "../src/core/reference-utils.js";
 import type { RefInfoMap } from "../src/core/types.js";
 
 test("findRefs extracts linkReference nodes", async () => {
@@ -92,7 +93,7 @@ id: abc
   expect(usages).toHaveLength(0);
 });
 
-test("updateRefs rewrites linkReference text from infoMap", async () => {
+test("rewriteReferences rewrites linkReference text from infoMap", async () => {
   const md = `---
 title: test
 id: abc
@@ -108,15 +109,13 @@ See [ex] for more.
     ex: { title: "Example Site", handle: "Example", url: "./example.md" },
   };
 
-  updateRefs(tree, infoMap);
-
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
   // Definition should be updated to new URL
   expect(output).toContain("./example.md");
   expect(output).toContain("Example Site");
 });
 
-test("updateRefs appends new definitions for unknown refs", async () => {
+test("rewriteReferences appends new definitions for unknown refs", async () => {
   const md = `---
 title: test
 id: abc
@@ -130,13 +129,11 @@ Link to [new-ref] here.
     "new-ref": { title: "New Note", handle: "new note", url: "./new-note.md" },
   };
 
-  updateRefs(tree, infoMap);
-
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
   expect(output).toContain("[new-ref]: ./new-note.md");
 });
 
-test("updateRefs is case-insensitive", async () => {
+test("rewriteReferences is case-insensitive", async () => {
   const md = `---
 title: test
 id: abc
@@ -150,13 +147,11 @@ See [MyNote] here.
     mynote: { title: "My Note Title", handle: "my note", url: "./my-note.md" },
   };
 
-  updateRefs(tree, infoMap);
-
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
   expect(output).toContain("./my-note.md");
 });
 
-test("updateRefs leaves unknown refs untouched", async () => {
+test("rewriteReferences leaves unknown refs untouched", async () => {
   const md = `---
 title: test
 id: abc
@@ -170,9 +165,7 @@ Known [known-id] and unknown [unknown-id] refs.
     "known-id": { title: "Known", handle: "known", url: "./known.md" },
   };
 
-  updateRefs(tree, infoMap);
-
-  const output = await stringifyAstTree(tree);
+  const output = rewriteReferences(md, tree, infoMap, "");
   // known-id gets a definition
   expect(output).toContain("[known-id]: ./known.md");
   // unknown-id stays as plain text (no definition added)

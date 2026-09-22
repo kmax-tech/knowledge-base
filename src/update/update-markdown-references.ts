@@ -2,65 +2,35 @@
 import fs from "fs/promises";
 import path from "path";
 import yaml from "js-yaml";
-import type { Root, RootContent } from "mdast";
+import type { Root } from "mdast";
 
-import { findRefs, updateRefs } from "../core/reference-utils.js";
+import { findRefs } from "../core/reference-utils.js";
 import { getInfoForRefs } from "../core/reference-db.js";
 import { getDbConnection } from "../core/db.js";
-
+import { generateAstTree, walkMarkdownFiles } from "../core/markdown-utils.js";
 import {
-  generateAstTree,
-  stringifyAstTree,
-  walkMarkdownFiles
-} from "../core/markdown-utils.js";
-
-const REFERENCES_HEADING = "References";
+  REFERENCES_HEADING,
+  formatDestination,
+  rewriteReferences,
+} from "./source-rewrite.js";
 
 /**
- * Remove an existing "## References" section so we can regenerate it cleanly.
- *
- * Owned region: from the "## References" heading up to (excluding) the next
- * heading of depth <= 2. Splicing to end-of-file instead ate every section an
- * author appended after the generated block (2026-09-06,
- * dupecheck-compare-dirs.md lost its verified-deletion notes) — the generated
- * section is ours, the rest of the file never is.
- */
-function removeReferencesSection(tree: Root): void {
-  const idx = tree.children.findIndex(
-    (node) =>
-      node.type === "heading" &&
-      node.depth === 2 &&
-      node.children.length === 1 &&
-      node.children[0]?.type === "text" &&
-      (node.children[0] as { value: string }).value === REFERENCES_HEADING
-  );
-  if (idx === -1) return;
-  let end = tree.children.length;
-  for (let i = idx + 1; i < tree.children.length; i++) {
-    const node = tree.children[i];
-    if (node?.type === "heading" && node.depth <= 2) {
-      end = i;
-      break;
-    }
-  }
-  tree.children.splice(idx, end - idx);
-}
-
-/**
- * Build a visible "## References" section with outgoing and incoming links.
+ * The generated "## References" text (outgoing and incoming links), or ""
+ * when this note is linked to nothing. Formatted by hand: the block is ours,
+ * and hand formatting is what makes a re-run byte-identical.
  */
 async function buildReferencesSection(
   filePath: string,
   dbPath: string,
   tree: Root
-): Promise<RootContent[]> {
+): Promise<string> {
   const db = await getDbConnection(dbPath);
 
   // Extract this file's ID from its own frontmatter in the AST
   const yamlNode = tree.children.find((n) => n.type === "yaml") as
     | { type: "yaml"; value: string }
     | undefined;
-  if (!yamlNode) return [];
+  if (!yamlNode) return "";
 
   const frontmatter = yaml.load(yamlNode.value) as Record<string, unknown>;
   // Prefer note_id; fall back to a legacy `id` (the DB lookup below gates it, so
@@ -72,14 +42,14 @@ async function buildReferencesSection(
         ? frontmatter.id
         : null;
   const fileId = rawId ? rawId.toLowerCase() : null;
-  if (!fileId) return [];
+  if (!fileId) return "";
 
   // Verify this ID exists in DB
   const row = await db.get<{ id: string }>(
     "SELECT id FROM markdown_files WHERE id = ?",
     fileId
   );
-  if (!row) return [];
+  if (!row) return "";
 
   const currentFileDir = path.dirname(filePath);
 
@@ -100,90 +70,23 @@ async function buildReferencesSection(
     ...outgoing.map((r) => r.target_id),
     ...incoming.map((r) => r.source_id),
   ];
-  if (allIds.length === 0) return [];
+  if (allIds.length === 0) return "";
 
   const infoMap = await getInfoForRefs(dbPath, allIds, currentFileDir);
 
-  const nodes: RootContent[] = [];
-
-  // --- Heading ---
-  nodes.push({
-    type: "heading",
-    depth: 2,
-    children: [{ type: "text", value: REFERENCES_HEADING }],
-  });
-
-  // --- Outgoing links ---
-  if (outgoing.length > 0) {
-    nodes.push({
-      type: "heading",
-      depth: 3,
-      children: [{ type: "text", value: "Links to" }],
-    });
-    nodes.push({
-      type: "list",
-      ordered: false,
-      spread: false,
-      children: outgoing.map((r) => {
-        const info = infoMap[r.target_id];
-        const title = info?.handle ?? r.target_id;
-        const url = info?.url ?? "";
-        return {
-          type: "listItem" as const,
-          spread: false,
-          children: [
-            {
-              type: "paragraph" as const,
-              children: [
-                {
-                  type: "link" as const,
-                  url,
-                  children: [{ type: "text" as const, value: title }],
-                },
-              ],
-            },
-          ],
-        };
-      }),
-    });
-  }
-
-  // --- Incoming links ---
-  if (incoming.length > 0) {
-    nodes.push({
-      type: "heading",
-      depth: 3,
-      children: [{ type: "text", value: "Referenced by" }],
-    });
-    nodes.push({
-      type: "list",
-      ordered: false,
-      spread: false,
-      children: incoming.map((r) => {
-        const info = infoMap[r.source_id];
-        const title = info?.handle ?? r.source_id;
-        const url = info?.url ?? "";
-        return {
-          type: "listItem" as const,
-          spread: false,
-          children: [
-            {
-              type: "paragraph" as const,
-              children: [
-                {
-                  type: "link" as const,
-                  url,
-                  children: [{ type: "text" as const, value: title }],
-                },
-              ],
-            },
-          ],
-        };
-      }),
-    });
-  }
-
-  return nodes;
+  const lines = [`## ${REFERENCES_HEADING}`];
+  const list = (heading: string, ids: string[]) => {
+    lines.push("", `### ${heading}`, "");
+    for (const id of ids) {
+      const info = infoMap[id];
+      const title = info?.handle ?? id;
+      const url = info?.url ?? "";
+      lines.push(`- [${title}](${formatDestination(url)})`);
+    }
+  };
+  if (outgoing.length > 0) list("Links to", outgoing.map((r) => r.target_id));
+  if (incoming.length > 0) list("Referenced by", incoming.map((r) => r.source_id));
+  return lines.join("\n") + "\n";
 }
 
 /**
@@ -191,23 +94,22 @@ async function buildReferencesSection(
  *
  * Steps:
  *  1. Read file
- *  2. Build AST
+ *  2. Build AST (positions only — the AST is never written back)
  *  3. Extract reference usages (`findRefs`)
  *  4. Bulk-fetch info from database
- *  5. Update AST (`updateRefs`)
- *  6. Append visible References section
- *  7. Write final markdown back to disk
+ *  5. Build the References block text
+ *  6. Rewrite the source at the reference spans (`rewriteReferences`)
+ *  7. Write back to disk
  */
 export async function updateMarkdownFile(
   filePath: string,
   dbPath: string,
   { debug = false }: { debug?: boolean } = {}
 ): Promise<void> {
-  // update-links rewrites the whole file via a markdown AST round-trip, which
-  // would reflow the body and can break Quarto-specific syntax ({python} cells,
-  // ::: divs, {{< shortcodes >}}). .qmd participate in the note_id ref *graph*
-  // (sync indexes them), but we never rewrite them here. Guard centrally so the
-  // directory walk (which yields .qmd) can't touch them.
+  // .qmd participate in the note_id ref *graph* (sync indexes them), but
+  // update-links never rewrites them: Quarto syntax ({python} cells, ::: divs,
+  // {{< shortcodes >}}) is not what the reference scanner was checked against.
+  // Guard centrally so the directory walk (which yields .qmd) can't touch them.
   if (!filePath.endsWith(".md")) {
     console.log(`ℹ️ Skipping ${filePath} — update-links only rewrites .md (Quarto left intact).`);
     return;
@@ -221,10 +123,9 @@ export async function updateMarkdownFile(
   // --- 2. Parse into AST ---
   const tree = await generateAstTree(markdownText);
 
-  // --- 3. Remove existing References section (idempotent) ---
-  removeReferencesSection(tree);
-
-  // --- 4. Extract reference usages from AST ---
+  // --- 3. Extract reference usages from AST ---
+  // (The generated References block holds only inline links, which findRefs
+  // skips, so it needs no special casing here; rewriteReferences owns it.)
   const { usages, malformedWikilinks } = findRefs(tree);
 
   // Wikilinks carry unambiguous link intent, so anything but the bare
@@ -244,7 +145,7 @@ export async function updateMarkdownFile(
     return;
   }
 
-  // --- 5. Resolve all ref info in one DB query ---
+  // --- 4. Resolve all ref info in one DB query ---
   const currentFileDir = path.dirname(filePath);
   const infoMap = await getInfoForRefs(dbPath, refIds, currentFileDir);
 
@@ -279,19 +180,11 @@ export async function updateMarkdownFile(
     Object.entries(infoMap).filter(([key]) => refIds.includes(key))
   );
 
-  // --- 6. Apply AST transformations ---
-  updateRefs(tree, usedInfo);
-
-  // --- 7. Append visible References section ---
+  // --- 6. The References block, then the source edits ---
   const refSection = await buildReferencesSection(filePath, dbPath, tree);
-  if (refSection.length > 0) {
-    tree.children.push(...refSection);
-  }
+  const updatedMarkdown = rewriteReferences(markdownText, tree, usedInfo, refSection);
 
-  // --- 8. Convert AST → markdown ---
-  const updatedMarkdown = await stringifyAstTree(tree);
-
-  // --- 9. Write back to file (or debug file) ---
+  // --- 7. Write back to file (or debug file) ---
   const outputPath = debug
     ? filePath.replace(/\.md$/, "-debug.md")
     : filePath;
