@@ -14,6 +14,8 @@
 // outside the edits survives untouched. Three kinds of edit exist, nothing
 // else is ours:
 //   1. a reference usage  — `[[x]]`, `[x]`, `[][x]`  →  `[handle][x]`
+//      (an already written-out `[label][x]` is NOT one: it is the author's
+//      text, whether or not its definition exists yet — 2026-09-28)
 //   2. a definition line  — `[x]: url "title"` rewritten or appended
 //   3. the References block — regenerated in place, or appended
 //
@@ -146,6 +148,11 @@ export function rewriteReferences(
       for (const t of scanTextRefs(raw).tokens) {
         const info = infoMap[t.ref];
         if (!info) continue;
+        // A written-out `[label][ref]` stays as it is — the same rule the
+        // linkReference branch below applies to a titled reference. In text it
+        // means the definition has not been written yet, which is exactly when
+        // rewriting it doubled the pair (see scanTextRefs on `kind: "full"`).
+        if (t.kind === "full") continue;
         // `\[[x]]` is the author asking for literal brackets.
         if (t.start > 0 && raw[t.start - 1] === "\\") continue;
         edits.push({ start: start + t.start, end: start + t.end, text: fullRef(t.ref, info) });

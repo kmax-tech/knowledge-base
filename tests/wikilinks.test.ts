@@ -6,7 +6,7 @@ import { scanAndStoreMarkdownIds } from "../src/index/markdown-index.js";
 import { updateMarkdownFile } from "../src/update/update-markdown-references.js";
 import { generateAstTree } from "../src/core/markdown-utils.js";
 import { rewriteReferences } from "../src/update/source-rewrite.js";
-import { findRefs } from "../src/core/reference-utils.js";
+import { findRefs, scanTextRefs } from "../src/core/reference-utils.js";
 import type { RefInfoMap } from "../src/core/types.js";
 
 // ---------------------------------------------------------------------------
@@ -173,6 +173,56 @@ See [[my-note]] twice: [[my-note]].
   const pass2 = rewriteReferences(pass1, await generateAstTree(pass1), infoMap, "");
 
   expect(pass2).toBe(pass1);
+});
+
+test("rewriteReferences leaves a materialised pair alone while its definition is missing", async () => {
+  // The 2026-09-28 defect, reduced: a pair that is already materialised but
+  // whose definition is not in the file. CommonMark only makes `[x][x]` a
+  // linkReference once `[x]:` exists — before that remark hands it over as
+  // plain text, and scanning it as two shorthand refs turned one pair into
+  // four (~/work/.../internet-ueber-usb-lan-adapter-teilen.md, where the pair
+  // had been copied into a new note).
+  const md = `---
+title: test
+---
+
+Gegenstück zu [my-note][my-note] hier.
+`;
+  const infoMap: RefInfoMap = {
+    "my-note": { title: "My Note", handle: "my-note", url: "./my-note.md" },
+  };
+
+  const output = rewriteReferences(md, await generateAstTree(md), infoMap, "");
+
+  expect(output).toContain("zu [my-note][my-note] hier.");
+  expect(output).not.toContain("[my-note][my-note][my-note]");
+});
+
+test("rewriteReferences leaves an authored [title][x] in text alone", async () => {
+  // Same rule, other shape: with no definition yet, `[title][my-note]` is text
+  // too. Rewriting the `[my-note]` half of it appended a third bracket pair.
+  const md = `---
+title: test
+---
+
+Siehe [die Notiz dazu][my-note] weiter unten.
+`;
+  const infoMap: RefInfoMap = {
+    "my-note": { title: "My Note", handle: "my-note", url: "./my-note.md" },
+  };
+
+  const output = rewriteReferences(md, await generateAstTree(md), infoMap, "");
+
+  expect(output).toContain("Siehe [die Notiz dazu][my-note] weiter unten.");
+});
+
+test("scanTextRefs consumes [label][ref] as one full reference", async () => {
+  const { tokens } = scanTextRefs("zu [my-note][my-note] und [title][other-note] hier");
+
+  expect(tokens.map((t) => [t.kind, t.ref, t.label])).toEqual([
+    ["full", "my-note", "my-note"],
+    ["full", "other-note", "title"],
+  ]);
 });
 
 test("rewriteReferences strips leftover brackets when [[x]] meets an existing definition", async () => {
